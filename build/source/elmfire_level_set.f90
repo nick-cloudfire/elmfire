@@ -141,9 +141,10 @@ DO
    ! cleanup must finish (START_CALCS=false) before advertising completion.
    local_complete = 0
    IF (rank_finished == 1 .AND. .NOT. START_CALCS) local_complete = 1
-   ! At an exact boundary the high interpolation band belongs to the next
-   ! window. Load it before interpolation, rather than clamping to old data.
-   IF (local_complete == 1 .OR. (T >= BAND_H * DT_METEOROLOGY .AND. BAND_H < WS%NBANDS)) THEN
+   ! Band b is valid at T = (b-1)*DT_METEOROLOGY, so this window can only
+   ! interpolate up to BAND_H's valid time. From then on BAND_H+1 is needed:
+   ! load the next window before interpolating.
+   IF (local_complete == 1 .OR. (T >= (BAND_H - 1) * DT_METEOROLOGY .AND. BAND_H < WS%NBANDS)) THEN
       IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT_COMPLETION)
       CALL MPI_ALLREDUCE(local_complete, global_flag, 1, MPI_INTEGER, MPI_MIN, MPI_COMM_WORLD, IERR)
       IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(82, IT_COMPLETION, IT2)
@@ -909,7 +910,9 @@ DO
 
       ! Determine where we are in the wind and weather arrays::
       IF (ITIMESTEP .EQ. 1 .OR. NUM_METEOROLOGY_TIMES .GT. 1) THEN
-         ITLO_METEOROLOGY = MAX(FLOOR(T / DT_METEOROLOGY) - BAND_L + 1,1)
+         ! Band b is valid at T = (b-1)*DT_METEOROLOGY, so the band at or before T is
+         ! 1 + FLOOR(T/DT_METEOROLOGY). Subtract BAND_L - 1 to get its index in the window.
+         ITLO_METEOROLOGY = MAX(1 + FLOOR(T / DT_METEOROLOGY) - BAND_L + 1,1)
          ! These are local array indices, including a partial final window.
          ITLO_METEOROLOGY = MIN(ITLO_METEOROLOGY, BAND_H - BAND_L + 1)
          ITHI_METEOROLOGY = MIN(ITLO_METEOROLOGY + 1, BAND_H - BAND_L + 1)
