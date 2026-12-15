@@ -465,6 +465,10 @@ CALL SETUP_SHARED_MEMORY_2
 CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
 IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(9, IT1, IT2)
 
+! Reading rasters can draw random numbers on whichever rank does the I/O. Reseed so ignition
+! locations depend only on SEED_BASE, not on the number of ranks.
+CALL RANDOM_SEED(PUT=K(1:M))
+
 IF (RANDOM_IGNITIONS .AND. IRANK_WORLD .EQ. 0 .AND. MODE .NE. 2) THEN
    WRITE(*,*) 'Done setting up shared memory. Determining random ignition locations'
    IF (CSV_FIXED_IGNITION_LOCATIONS) THEN

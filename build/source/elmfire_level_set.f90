@@ -440,6 +440,14 @@ DO
       ACRES                       = 0.
       ACRES_SDI                   = 0.
 
+      ! Reset the whole grid. The end-of-case cleanup only clears cells that were tagged, and
+      ! embers landing along the domain edge ignite cells that are never tagged.
+      PHIP           (:,:) = 1.0
+      TIME_OF_ARRIVAL(:,:) = -1.0
+      SURFACE_FIRE   (:,:) = 0
+      TAGGED         (:,:) = .FALSE.
+      EVERTAGGED     (:,:) = .FALSE.
+
       LIST_TAGGED                 = NEW_DLL(); LIST_TAGGED%NUM_NODES=0
       LIST_SUPPRESSION_BLOCK      = NEW_DLL(); LIST_SUPPRESSION_BLOCK%NUM_NODES=0
       LIST_BURNED                 = NEW_DLL(); LIST_BURNED%NUM_NODES=0
@@ -2913,7 +2921,15 @@ CONTAINS
       ! DPHIDY_LIMITED at node C using upwind-biased stencils chosen by the sign of
       ! UX/UY, then clamps them and guards against NaNs.
       TYPE(NODE), POINTER :: C
-      REAL :: DELTAUP, DELTALOC, PHIEAST=1.0, PHIWEST=1.0, PHINORTH=1.0, PHISOUTH=1.0
+      REAL :: DELTAUP, DELTALOC, PHIEAST, PHIWEST, PHINORTH, PHISOUTH
+
+      ! Reset on every call. Initializing these in the declaration would give them SAVE, and a
+      ! cell with a flat gradient would then use values left over from another cell or fire.
+      ! With no gradient, the face value is the cell's own value.
+      PHIEAST  = PHI(C%IX,C%IY)
+      PHIWEST  = PHI(C%IX,C%IY)
+      PHINORTH = PHI(C%IX,C%IY)
+      PHISOUTH = PHI(C%IX,C%IY)
 
       ! Apply flux limiter
       IF (C%UX .GE. 0E0) THEN
