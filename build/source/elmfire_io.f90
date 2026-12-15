@@ -72,6 +72,10 @@ IF (N .GT. 1) THEN
       IF (I .GT. N - 1) I = 0
    ENDDO
 
+! CFFDRS reads M1, M10 and M100 from the same file. Give all three to one rank, or several
+! ranks convert that file at once and can read each other's partly written copy.
+   IF (SURFACE_MODEL_CFFDRS) PARALLEL_IO_RANK(6:7) = PARALLEL_IO_RANK(5)
+
 ! 8: ERC
    IF (USE_ERC) THEN
       I = I + 1
