@@ -2499,23 +2499,25 @@ IF (IT .GE.    1000 .AND. IT .LT.    10000) CTSEC = '000'    // ADJUSTL(CTSEC)
 IF (IT .GE.   10000 .AND. IT .LT.   100000) CTSEC = '00'     // ADJUSTL(CTSEC) 
 IF (IT .GE.  100000 .AND. IT .LT.  1000000) CTSEC = '0'      // ADJUSTL(CTSEC) 
 
-! Write dump times to csv
+! Write dump times to csv (disable with DUMP_DUMP_TIMES = .FALSE. on &OUTPUTS)
 IOS = 0
-FN = TRIM(OUTPUTS_DIRECTORY) // 'dump_times_' // SEVEN // '.csv'
-INQUIRE(UNIT=LUOUTPUT-4, OPENED=LOPEN)
+IF (DUMP_DUMP_TIMES) THEN
+   FN = TRIM(OUTPUTS_DIRECTORY) // 'dump_times_' // SEVEN // '.csv'
+   INQUIRE(UNIT=LUOUTPUT-4, OPENED=LOPEN)
 
-IF (.NOT. LOPEN) THEN
-   OPEN(LUOUTPUT-4, FILE=TRIM(FN), FORM='FORMATTED', STATUS='REPLACE', IOSTAT=IOS)
-   IF (IOS .EQ. 0) THEN
-      WRITE(LUOUTPUT-4,'(A)') 'dump_index,time_seconds,is_final_dump'
-   ELSE
-      WRITE(*,*) 'ERROR opening dump timestamp file: ', TRIM(FN), ' IOSTAT=', IOS
+   IF (.NOT. LOPEN) THEN
+      OPEN(LUOUTPUT-4, FILE=TRIM(FN), FORM='FORMATTED', STATUS='REPLACE', IOSTAT=IOS)
+      IF (IOS .EQ. 0) THEN
+         WRITE(LUOUTPUT-4,'(A)') 'dump_index,time_seconds,is_final_dump'
+      ELSE
+         WRITE(*,*) 'ERROR opening dump timestamp file: ', TRIM(FN), ' IOSTAT=', IOS
+      ENDIF
    ENDIF
+
+   IF (IOS .EQ. 0) WRITE(LUOUTPUT-4,'(I7,A,F20.10,A,L1)') IDUMP_OUTPUT, ',', T, ',', IS_FINAL_DUMP
+
+   IF (IS_FINAL_DUMP .AND. IOS .EQ. 0) CLOSE(LUOUTPUT-4)
 ENDIF
-
-IF (IOS .EQ. 0) WRITE(LUOUTPUT-4,'(I7,A,F20.10,A,L1)') IDUMP_OUTPUT, ',', T, ',', IS_FINAL_DUMP
-
-IF (IS_FINAL_DUMP .AND. IOS .EQ. 0) CLOSE(LUOUTPUT-4)
 
 ! Write acres
 IF (DUMP_TRANSIENT_ACREAGE) THEN

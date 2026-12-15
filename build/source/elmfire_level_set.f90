@@ -47,7 +47,7 @@ REAL :: SURFACE_ACCELERATION_FACTOR, F_METEOROLOGY, R0, TAU, ACRES, ACRES_SDI, E
 
 REAL(8) :: TOTALENERGY, T, T_LAST_EXTENDED_ATTACK, T_LAST_INTERPOLATE_M1, T_LAST_INTERPOLATE_M10, T_LAST_INTERPOLATE_M100, &
         T_LAST_INTERPOLATE_MLH, T_LAST_INTERPOLATE_MLW, T_LAST_INTERPOLATE_FMC, T_LAST_INTERPOLATE_WIND, &
-        T_LAST_WIND_FLUCTUATIONS, T_EMISSION_START, T_EMISSION_END
+        T_LAST_WIND_FLUCTUATIONS, T_EMISSION_START, T_EMISSION_END, T_FINAL_DUMP
 
 REAL, SAVE :: ACRES_PER_PIXEL, RCELLSIZE, HALFRCELLSIZE, TSTOP
 REAL, ALLOCATABLE, SAVE, DIMENSION(:) :: X,Y
@@ -60,7 +60,9 @@ LOGICAL :: IA_HAS_OCCURRED, LOPEN, GO, CALL_SPOTTING, JUST_INTERPOLATED, DUMP_SM
 LOGICAL, SAVE :: FIRSTCALL
 LOGICAL, DIMENSION(1:100) :: ALREADY_IGNITED
 
-real, allocatable, dimension(:,:) :: phi_previous
+real, allocatable, dimension(:,:) :: phi_previous   ! PHIP snapshot taken at T_PHI_SNAPSHOT (stall check)
+REAL(8) :: T_PHI_SNAPSHOT                            ! simulated time of the snapshot; < 0 = not yet taken this case
+REAL(8), PARAMETER :: STALL_CHECK_WINDOW = 21600.0D0 ! s; a case stalls only if PHI is unchanged over this much simulated time
 
 CHARACTER(4) :: FOUR_IWX_BAND, FOUR_IRANK_WORLD
 CHARACTER(256) :: LOG_MSG
@@ -94,6 +96,10 @@ if (IS_VIRTUAL_RUN) then
    rank_finished = 1
 endif
 
+! WINDOWED scheduling: all ranks (re)load the shared weather window together at the start of every case.
+! DYNAMIC scheduling: the full weather record was loaded once at startup and ranks run independently, so
+! no collective calls are made here.
+IF (.NOT. DYNAMIC_CASE_SCHEDULING) THEN
 CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
 if (FEEDBACK_LEVEL .ge. 3) then
    WRITE(LOG_MSG,'(A,I0,A,I0,A,I0,A)') '[',ICASE,'] INITIATING WEATHER SLICE FROM [',BAND_L,', ',BAND_H,']'
@@ -106,6 +112,7 @@ if (FEEDBACK_LEVEL .ge. 3) then
 endif
 IF (MULTIPLE_HOSTS) CALL BCAST_WEATHER()
 CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
+ENDIF
 
 !MAIN DO LOOP, CONCURRENT FOR ALL THREADS
 
@@ -122,6 +129,7 @@ endif
 
 if (.not. allocated(phi_previous)) allocate(phi_previous(ANALYSIS_NCOLS, ANALYSIS_NROWS))
 phi_previous(:,:) = 2
+T_PHI_SNAPSHOT = -1.0D0
 
 DO WHILE (T .le. totalDuration)
    ! if (ICASE .ge. 9945) then
@@ -129,7 +137,7 @@ DO WHILE (T .le. totalDuration)
    !    WRITE(*,'(A)') TRIM(LOG_MSG)
    ! endif
    DAY_OF_SIM = ceiling(((12 + mod(HOUR_OF_YEAR, 24) + IWX_BAND + floor((T- (IWX_BAND - 1) * DT_METEOROLOGY)/3600) - 1)/24.0))
-   IF (T > BAND_H * DT_METEOROLOGY .and. WS%NBANDS .gt. 1) THEN ! LOAD NEXT WEATHER SLICE (unless weather is constant)
+   IF (T > BAND_H * DT_METEOROLOGY .and. WS%NBANDS .gt. 1 .and. .NOT. DYNAMIC_CASE_SCHEDULING) THEN ! LOAD NEXT WEATHER SLICE (unless weather is constant; never in DYNAMIC mode)
       if (FEEDBACK_LEVEL .ge. 3) then
          WRITE(LOG_MSG,'(A,I0,A,I0,A,I0,A)') '[',ICASE,'] UPDATING WEATHER SLICE FROM [',BAND_L,', ',BAND_H,']'
          WRITE(*,'(A)') TRIM(LOG_MSG)
@@ -1461,7 +1469,9 @@ DO WHILE (T .le. totalDuration)
 
       CALL ACCUMULATE_CPU_USAGE(50, IT1, IT2)
 
-      IF (LIST_TAGGED%NUM_NODES .LE. 2) THEN
+      ! Don't stop for lack of tagged nodes while fixed ignitions are still pending (T < T_IGN),
+      ! otherwise SIMULATION_TSTART < T_IGN ends the case before it ignites (0 acres)
+      IF (LIST_TAGGED%NUM_NODES .LE. 2 .AND. ALL(ALREADY_IGNITED(1:MIN(NUM_IGNITIONS,100)))) THEN
          IF(.NOT. (ENABLE_SPOTTING .AND. (.NOT. USE_SUPERSEDED_SPOTTING))) THEN
             if (FEEDBACK_LEVEL .ge. 3) then
                WRITE(LOG_MSG,'(A,I0,A)') '[',ICASE,'] STOPPING: LESS THAN 2 NODES TAGGED FOR FIRE SPREAD'
@@ -1789,24 +1799,34 @@ DO WHILE (T .le. totalDuration)
          DT = DT_METEOROLOGY
       ENDIF
 
-      ! check if propagation has stalled for an early exit (only after one weather interval of
-      ! simulated time, since early small-DT steps change PHI by less than the threshold)
-      if ( T - (SIMULATION_TSTART + (IWX_BAND - 1) * DT_METEOROLOGY) .GT. DT_METEOROLOGY .AND. &
-           ALL(ALREADY_IGNITED(1:MIN(NUM_IGNITIONS,100))) .AND. &
-           ( (.NOT. ENABLE_SPOTTING) .OR. USE_SUPERSEDED_SPOTTING .OR. &
-             (TRIM(ACCUMULATION_MODEL) .EQ. 'EULERIAN'   .AND. LIST_EMBER_TRACKER%NUM_NODES .LT. 1) .OR. &
-             (TRIM(ACCUMULATION_MODEL) .EQ. 'LAGRANGIAN' .AND. NUM_TRACKED_EMBERS .LT. 1) ) ) then
-         if (all(abs(PHIP - phi_previous) .lt. 0.001)) then
-            WRITE(LOG_MSG,'(A,I0,A,F10.1,A,F10.1)') '[',ICASE,'] STOPPING: FIRE FRONT PROPAGATION STALLED'
-            WRITE(*,'(A)') TRIM(LOG_MSG)
-            SIMULATION_TSTOP_HOURS = T / 3600.
-            STATS_SIMULATION_TSTOP_HOURS(ICASE) = SIMULATION_TSTOP_HOURS
-            rank_finished = 1
-            DT = DT_METEOROLOGY
-         endif
-      endif
-
-      phi_previous = PHIP
+      ! Stall check for an early exit. Previously PHI was compared with the previous timestep (DT <= 15 s), which
+      ! stopped fires that were slow but still spreading (anything under ~0.5-1 ft/min). Now a snapshot of PHI is
+      ! taken once all ignitions have occurred, and the case stops only if PHI has changed by less than 0.001
+      ! everywhere over at least STALL_CHECK_WINDOW (6 h) of simulated time, with no embers in flight. If the
+      ! window ends while embers are in flight, the comparison waits until they have landed. After each
+      ! comparison that finds growth, the snapshot is retaken (non-overlapping windows), so a fire that has
+      ! truly stopped is ended 6-12 h after it stops.
+      IF (ALL(ALREADY_IGNITED(1:MIN(NUM_IGNITIONS,100)))) THEN
+         IF (T_PHI_SNAPSHOT .LT. 0.0D0) THEN
+            phi_previous = PHIP
+            T_PHI_SNAPSHOT = T
+         ELSE IF (T - T_PHI_SNAPSHOT .GE. STALL_CHECK_WINDOW .AND. &
+                  ( (.NOT. ENABLE_SPOTTING) .OR. USE_SUPERSEDED_SPOTTING .OR. &
+                    (TRIM(ACCUMULATION_MODEL) .EQ. 'EULERIAN'   .AND. LIST_EMBER_TRACKER%NUM_NODES .LT. 1) .OR. &
+                    (TRIM(ACCUMULATION_MODEL) .EQ. 'LAGRANGIAN' .AND. NUM_TRACKED_EMBERS .LT. 1) ) ) THEN
+            IF (ALL(ABS(PHIP - phi_previous) .LT. 0.001)) THEN
+               WRITE(LOG_MSG,'(A,I0,A,F0.1,A)') '[',ICASE,'] STOPPING: FIRE FRONT PROPAGATION STALLED (no PHI change over ', &
+                  REAL(T - T_PHI_SNAPSHOT) / 3600., ' h)'
+               WRITE(*,'(A)') TRIM(LOG_MSG)
+               SIMULATION_TSTOP_HOURS = T / 3600.
+               STATS_SIMULATION_TSTOP_HOURS(ICASE) = SIMULATION_TSTOP_HOURS
+               rank_finished = 1
+               DT = DT_METEOROLOGY
+            ENDIF
+            phi_previous = PHIP
+            T_PHI_SNAPSHOT = T
+         ENDIF
+      ENDIF
 
       CALL ACCUMULATE_CPU_USAGE(54, IT1, IT2)
 
@@ -1843,6 +1863,11 @@ DO WHILE (T .le. totalDuration)
 
    T = T + DT
 
+   ! DYNAMIC scheduling: a case that stopped early (max runtime, stall, nonburnable ignition, ...) skips the idle
+   ! hourly steps WINDOWED mode spends waiting for other ranks, and goes straight to its end-of-case outputs.
+   ! (Idle steps do no work while rank_finished = 1, so this changes timing only, not results.)
+   IF (DYNAMIC_CASE_SCHEDULING .AND. rank_finished .EQ. 1 .AND. START_CALCS .AND. T .LT. TSTOP) T = TSTOP
+
    IF ((T .ge. TSTOP) .and. START_CALCS) THEN ! END SIM
       if (FEEDBACK_LEVEL .ge. 3) then
          WRITE(LOG_MSG,'(A,I0,A,F12.1)') '[',ICASE,'] LEVEL SET CASE OUTPUT STARTED AT T ',T
@@ -1852,7 +1877,11 @@ DO WHILE (T .le. totalDuration)
 
       NTIMESTEPS = ITIMESTEP
       IDUMP_OUTPUT = IDUMP_OUTPUT + 1
-      CALL MAIN_DUMP_ROUTINE(.TRUE., IDUMP_OUTPUT, ICASE, T, ACRES)
+      ! Label the final dump with the time the case actually stopped (max runtime, stall, etc.).
+      ! After an early stop the loop keeps advancing T to TSTOP or beyond, so T alone is misleading.
+      T_FINAL_DUMP = T
+      IF (SIMULATION_TSTOP_HOURS .GT. 0.) T_FINAL_DUMP = MIN(T, 3600.0D0 * REAL(SIMULATION_TSTOP_HOURS, 8))
+      CALL MAIN_DUMP_ROUTINE(.TRUE., IDUMP_OUTPUT, ICASE, T_FINAL_DUMP, ACRES)
 
       CALL ACCUMULATE_CPU_USAGE(55, IT1, IT2)
 
@@ -2128,6 +2157,10 @@ DO WHILE (T .le. totalDuration)
 
       CALL SYSTEM_CLOCK(IT2)
       STATS_WALL_CLOCK_TIME(ICASE) = REAL(IT2 - IT1_LSP) / REAL(CLOCK_COUNT_RATE)
+
+      ! DYNAMIC scheduling: this case is done; return so the rank can take the next case immediately.
+      ! (WINDOWED mode keeps looping to stay in step with the other ranks' weather reloads.)
+      IF (DYNAMIC_CASE_SCHEDULING) EXIT
    ENDIF
    ! if (ICASE .ge. 9945) then
    !    WRITE(LOG_MSG,'(A,I0,A,F12.1)') '[',ICASE,'] PASSED CASE END CHECK, T IS ',T
