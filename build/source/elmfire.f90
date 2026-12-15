@@ -786,21 +786,24 @@ IF (MODE .NE. 1) THEN
                END WHERE
             END IF
             CALL DUMP_HEADFIRE_RASTER(DUMP_SPREAD_RATE,      SPREAD_RATE_TO_DUMP,      'head_fire_spread_rate_')
-            ! Keep the legacy debug filename, and also emit an explicit WSV name
-            ! so cross-implementation regression does not depend on debug semantics.
-            CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     DEBUG_CFFDRS_TO_DUMP,     'cffdrs_debug_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     DEBUG_CFFDRS_TO_DUMP,     'cffdrs_wsv_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_ISI_TO_DUMP,       'cffdrs_isi_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_RSI_TO_DUMP,       'cffdrs_rsi_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_BE_TO_DUMP,        'cffdrs_be_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_SFC_TO_DUMP,       'cffdrs_sfc_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_RSO_TO_DUMP,       'cffdrs_rso_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_CFB_TO_DUMP,       'cffdrs_cfb_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_CFC_TO_DUMP,       'cffdrs_cfc_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_TFC_TO_DUMP,       'cffdrs_tfc_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_SROS_TO_DUMP,      'cffdrs_sros_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_BUI_TO_DUMP,       'cffdrs_bui_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_GCF_TO_DUMP,       'cffdrs_gcf_')
+            ! Same condition as the allocation above: these rasters exist only in CFFDRS runs.
+            IF (SURFACE_MODEL_CFFDRS .AND. DUMP_CFFDRS_DEBUG) THEN
+               ! Keep the legacy debug filename, and also emit an explicit WSV name
+               ! so cross-implementation regression does not depend on debug semantics.
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     DEBUG_CFFDRS_TO_DUMP,     'cffdrs_debug_')
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     DEBUG_CFFDRS_TO_DUMP,     'cffdrs_wsv_')
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_ISI_TO_DUMP,       'cffdrs_isi_')
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_RSI_TO_DUMP,       'cffdrs_rsi_')
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_BE_TO_DUMP,        'cffdrs_be_')
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_SFC_TO_DUMP,       'cffdrs_sfc_')
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_RSO_TO_DUMP,       'cffdrs_rso_')
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_CFB_TO_DUMP,       'cffdrs_cfb_')
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_CFC_TO_DUMP,       'cffdrs_cfc_')
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_TFC_TO_DUMP,       'cffdrs_tfc_')
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_SROS_TO_DUMP,      'cffdrs_sros_')
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_BUI_TO_DUMP,       'cffdrs_bui_')
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_GCF_TO_DUMP,       'cffdrs_gcf_')
+            ENDIF
             CALL DUMP_HEADFIRE_RASTER(DUMP_SPREAD_DIRECTION, SPREAD_DIRECTION_TO_DUMP, 'head_fire_spread_direction_')
             CALL DUMP_HEADFIRE_RASTER(DUMP_CROWN_FIRE,       CROWN_FIRE_TO_DUMP,       'crown_fire_')
             CALL DUMP_HEADFIRE_RASTER(DUMP_CRITICAL_FLIN,    CRITICAL_FLIN_TO_DUMP,    'critical_flin_')

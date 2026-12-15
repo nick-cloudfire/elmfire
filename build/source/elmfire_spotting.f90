@@ -985,23 +985,23 @@ END SUBROUTINE EMBER_IGNITION
 ! *****************************************************************************
 
 ! *****************************************************************************
-SUBROUTINE EMBER_CONSUMPTION(IX,IY,T_ELMFIRE, DT_ELMFIRE)
+SUBROUTINE EMBER_CONSUMPTION(IX, IY, DT_ELMFIRE, F_METEOROLOGY, WS20_LO, WS20_HI)
 ! *****************************************************************************
 ! Firebrand pile burnout for cell (IX,IY): estimates the pile's effective lifetime from
 ! De Beer's wind/heat-flux model and decrements the accumulated EMBER_FLUX at this time
-! step to account for embers that have burned out.
+! step to account for embers that have burned out. WS20_LO, WS20_HI and F_METEOROLOGY are
+! the bracketing wind rasters (mph) and time weight the level-set step is already using.
 ! Firebrand ignition model, based on the ember accumulation history
 USE ELMFIRE_VARS
 
-REAL, INTENT(IN) :: DT_ELMFIRE
-REAL(8), INTENT(IN) :: T_ELMFIRE
+REAL, INTENT(IN) :: DT_ELMFIRE, F_METEOROLOGY
+REAL, DIMENSION(:,:), INTENT(IN) :: WS20_LO, WS20_HI
 INTEGER, INTENT(IN) :: IX,IY
 
 REAL :: NUM_ACCUMULATED_EMBERS_PUA, V_AIR, COEF_WIND, PSI, M_EMBER, HFT, F, &
         MIN_LIFETIME, T_RISE, HF_RISE, HF_DECAY, HF_T0, HF_MAX, HF_CRIT, &
-        T_HALFMAX_1, T_HALFMAX_2, T_LIFETIME, DNPP_FIREBRAND_DT, F_WIND, WS20
-INTEGER :: IFBFM, ITLO_METEOROLOGY, ITHI_METEOROLOGY, ICOL, IROW
-REAL, POINTER, DIMENSION(:,:), SAVE :: WS20_LO_SPOTTING, WS20_HI_SPOTTING
+        T_HALFMAX_1, T_HALFMAX_2, T_LIFETIME, DNPP_FIREBRAND_DT, WS20
+INTEGER :: IFBFM, ICOL, IROW
 
 M_EMBER      = 0.2  ! g, firebrand particle mass
 MIN_LIFETIME = 1E9  ! s, minimum firebrand life time
@@ -1010,19 +1010,10 @@ NUM_ACCUMULATED_EMBERS_PUA = EMBER_FLUX%R4(IX,IY,1)/ANALYSIS_CELLSIZE/ANALYSIS_C
 
 PSI = NUM_ACCUMULATED_EMBERS_PUA * M_EMBER / 1E4    ! g/cm2
 
-ITLO_METEOROLOGY = MAX(1 + FLOOR((T_ELMFIRE / DT_METEOROLOGY)),1)
-ITLO_METEOROLOGY = MIN(ITLO_METEOROLOGY, NUM_METEOROLOGY_TIMES)
-ITHI_METEOROLOGY = MIN(ITLO_METEOROLOGY + 1, NUM_METEOROLOGY_TIMES)
-F_WIND = (T_ELMFIRE - REAL(ITLO_METEOROLOGY-1) * DT_METEOROLOGY) / DT_METEOROLOGY
-IF (ITLO_METEOROLOGY .EQ. ITHI_METEOROLOGY) F_WIND = 1.
-
-WS20_LO_SPOTTING => WS%R4   (:,:,ITLO_METEOROLOGY)
-WS20_HI_SPOTTING => WS%R4   (:,:,ITHI_METEOROLOGY)
-
 ICOL = ICOL_ANALYSIS_F2C(IX)
 IROW = IROW_ANALYSIS_F2C(IY)
 
-WS20 = WS20_LO_SPOTTING(ICOL,IROW) * (1. - F_WIND) + F_WIND * WS20_HI_SPOTTING(ICOL,IROW) 
+WS20 = WS20_LO(ICOL,IROW) * (1. - F_METEOROLOGY) + F_METEOROLOGY * WS20_HI(ICOL,IROW)
 WS20 = 0.447 * WS20
 
 IFBFM = FBFM%I2(IX,IY,1)
