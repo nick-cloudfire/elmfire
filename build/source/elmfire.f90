@@ -24,9 +24,9 @@ USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY : IEEE_IS_NAN
 
 IMPLICIT NONE
 
-INTEGER :: COLOR, I, IASP, IBAND, IBIN, ICASE, ICASE_RECV, ICOL, IERR=0, IOS, &
+INTEGER :: COLOR, I, IASP, IBAND, ICASE, ICOL, IERR=0, IOS, &
            IRANK_TO_RUN_METEOROLOGY_BAND(0:10000)=-1,  IWX_BAND, &
-           IRANK_FROM, IROW, IT1, IT2, IX, IY, IWD20_TIMES10, M, N, &
+           IRANK_FROM, IROW, IT1, IT2, IX, IY, IWD20_TIMES10, M, &
            NTIMESTEPS, TOTALCASESRUN, IWX_MEM_BAND, DONE_CASES, DONE_CASES_LOCAL, &
            DONE_CASES_PREV, IENS, N_ENS_MODE2, J, LU_COEFF, IWORK, &
            IDEST, NEXT_CASE, ICASE_SEND ! CASE_SCHEDULING = 'DYNAMIC' dispatcher
@@ -42,8 +42,6 @@ LOGICAL :: GOOD_INPUTS, IS_VIRTUAL_RUN
 
 REAL :: APHIW, COSASPMPI, PHIMAG, PHIWX, PHIWY, PHIX, PHIY, SINASPMPI
 
-CHARACTER(3) :: THREE_IWX_BAND
-CHARACTER(4) :: FOUR_IWX_BAND
 CHARACTER(7) :: SEVEN_IENS
 CHARACTER(20) :: ENS_TAG
 ! VERSIONSTRING is kept in sync with the repo-root VERSION file by the build
@@ -618,8 +616,7 @@ IF (MODE .NE. 1) THEN
       DO IWX_BAND = 1, min(WX_BANDS_KEPT_IN_MEM, METEOROLOGY_BAND_STOP - IWX_MEM_BAND +1)
          IF (IRANK_TO_RUN_METEOROLOGY_BAND(IWX_BAND + IWX_MEM_BAND - 1) .eq. -1) CYCLE
 
-         WRITE(THREE_IWX_BAND, '(I3.3)') IWX_BAND + IWX_MEM_BAND -1
-         WRITE(FOUR_IWX_BAND,  '(I4.4)') IWX_BAND + IWX_MEM_BAND -1
+         IBAND = IWX_BAND + IWX_MEM_BAND - 1 ! Global weather band, for output filenames
          IF (IRANK_WORLD .EQ. 0) WRITE(*,*) 'IWX_BAND: ', IWX_BAND + IWX_MEM_BAND -1
 
          N_ENS_MODE2 = 1
@@ -780,39 +777,39 @@ IF (MODE .NE. 1) THEN
             enddo
 
             ! Per-member raster dumps. Filenames are <prefix><band-digits><ENS_TAG>;
-            ! DUMP_HEADFIRE_RASTER (contained below) builds the name and writes.
-            CALL DUMP_HEADFIRE_RASTER(DUMP_FLAME_LENGTH, FLAME_LENGTH_TO_DUMP,     'head_fire_flame_length_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_FLIN,         FLIN_TO_DUMP,             'head_flin_')
+            ! DUMP_HEADFIRE_RASTER (elmfire_io.f90) builds the name and writes.
+            CALL DUMP_HEADFIRE_RASTER(DUMP_FLAME_LENGTH, FLAME_LENGTH_TO_DUMP,     'head_fire_flame_length_', IBAND, ENS_TAG)
+            CALL DUMP_HEADFIRE_RASTER(DUMP_FLIN,         FLIN_TO_DUMP,             'head_flin_', IBAND, ENS_TAG)
 
             IF (DUMP_SPREAD_RATE .AND. SPREAD_RATE_IN_M) THEN
                WHERE (SPREAD_RATE_TO_DUMP%R4(:,:,1) /= SPREAD_RATE_TO_DUMP%NODATA_VALUE)
                   SPREAD_RATE_TO_DUMP%R4(:,:,1) = SPREAD_RATE_TO_DUMP%R4(:,:,1) * 0.3048
                END WHERE
             END IF
-            CALL DUMP_HEADFIRE_RASTER(DUMP_SPREAD_RATE,      SPREAD_RATE_TO_DUMP,      'head_fire_spread_rate_')
+            CALL DUMP_HEADFIRE_RASTER(DUMP_SPREAD_RATE,      SPREAD_RATE_TO_DUMP,      'head_fire_spread_rate_', IBAND, ENS_TAG)
             ! Same condition as the allocation above: these rasters exist only in CFFDRS runs.
             IF (SURFACE_MODEL_CFFDRS .AND. DUMP_CFFDRS_DEBUG) THEN
                ! Keep the legacy debug filename, and also emit an explicit WSV name
                ! so cross-implementation regression does not depend on debug semantics.
-               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     DEBUG_CFFDRS_TO_DUMP,     'cffdrs_debug_')
-               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     DEBUG_CFFDRS_TO_DUMP,     'cffdrs_wsv_')
-               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_ISI_TO_DUMP,       'cffdrs_isi_')
-               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_RSI_TO_DUMP,       'cffdrs_rsi_')
-               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_BE_TO_DUMP,        'cffdrs_be_')
-               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_SFC_TO_DUMP,       'cffdrs_sfc_')
-               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_RSO_TO_DUMP,       'cffdrs_rso_')
-               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_CFB_TO_DUMP,       'cffdrs_cfb_')
-               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_CFC_TO_DUMP,       'cffdrs_cfc_')
-               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_TFC_TO_DUMP,       'cffdrs_tfc_')
-               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_SROS_TO_DUMP,      'cffdrs_sros_')
-               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_BUI_TO_DUMP,       'cffdrs_bui_')
-               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_GCF_TO_DUMP,       'cffdrs_gcf_')
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     DEBUG_CFFDRS_TO_DUMP,     'cffdrs_debug_', IBAND, ENS_TAG)
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     DEBUG_CFFDRS_TO_DUMP,     'cffdrs_wsv_', IBAND, ENS_TAG)
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_ISI_TO_DUMP,       'cffdrs_isi_', IBAND, ENS_TAG)
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_RSI_TO_DUMP,       'cffdrs_rsi_', IBAND, ENS_TAG)
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_BE_TO_DUMP,        'cffdrs_be_', IBAND, ENS_TAG)
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_SFC_TO_DUMP,       'cffdrs_sfc_', IBAND, ENS_TAG)
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_RSO_TO_DUMP,       'cffdrs_rso_', IBAND, ENS_TAG)
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_CFB_TO_DUMP,       'cffdrs_cfb_', IBAND, ENS_TAG)
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_CFC_TO_DUMP,       'cffdrs_cfc_', IBAND, ENS_TAG)
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_TFC_TO_DUMP,       'cffdrs_tfc_', IBAND, ENS_TAG)
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_SROS_TO_DUMP,      'cffdrs_sros_', IBAND, ENS_TAG)
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_BUI_TO_DUMP,       'cffdrs_bui_', IBAND, ENS_TAG)
+               CALL DUMP_HEADFIRE_RASTER(DUMP_CFFDRS_DEBUG,     CFFDRS_GCF_TO_DUMP,       'cffdrs_gcf_', IBAND, ENS_TAG)
             ENDIF
-            CALL DUMP_HEADFIRE_RASTER(DUMP_SPREAD_DIRECTION, SPREAD_DIRECTION_TO_DUMP, 'head_fire_spread_direction_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_CROWN_FIRE,       CROWN_FIRE_TO_DUMP,       'crown_fire_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_CRITICAL_FLIN,    CRITICAL_FLIN_TO_DUMP,    'critical_flin_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_REACTION_INTENSITY, REACTION_INTENSITY_TO_DUMP, 'reaction_intensity_')
-            CALL DUMP_HEADFIRE_RASTER(DUMP_MIDFLAME_WINDSPEED, MIDFLAME_WINDSPEED_TO_DUMP, 'midflame_windspeed_')
+            CALL DUMP_HEADFIRE_RASTER(DUMP_SPREAD_DIRECTION, SPREAD_DIRECTION_TO_DUMP, 'head_fire_spread_direction_', IBAND, ENS_TAG)
+            CALL DUMP_HEADFIRE_RASTER(DUMP_CROWN_FIRE,       CROWN_FIRE_TO_DUMP,       'crown_fire_', IBAND, ENS_TAG)
+            CALL DUMP_HEADFIRE_RASTER(DUMP_CRITICAL_FLIN,    CRITICAL_FLIN_TO_DUMP,    'critical_flin_', IBAND, ENS_TAG)
+            CALL DUMP_HEADFIRE_RASTER(DUMP_REACTION_INTENSITY, REACTION_INTENSITY_TO_DUMP, 'reaction_intensity_', IBAND, ENS_TAG)
+            CALL DUMP_HEADFIRE_RASTER(DUMP_MIDFLAME_WINDSPEED, MIDFLAME_WINDSPEED_TO_DUMP, 'midflame_windspeed_', IBAND, ENS_TAG)
          ENDDO ! IENS (Mode 2 ensemble member)
       ENDDO !IWX_BAND
    ENDDO !IWX_MEM_BAND
@@ -903,7 +900,7 @@ IF (MODE .NE. 2) THEN
 
       IF (NPROC .EQ. 1) THEN
          DO ICASE = 1, NUM_CASES_TOTAL
-            CALL RUN_CASE(ICASE)
+            CALL RUN_CASE(ICASE, SEED_BASE, IT1)
          ENDDO
 
       ELSEIF (IRANK_WORLD .EQ. 0) THEN ! Dispatcher / results gatherer
@@ -919,7 +916,7 @@ IF (MODE .NE. 2) THEN
             IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
             CALL MPI_RECV(IRANK_FROM, 1, MPI_INTEGER, MPI_ANY_SOURCE, 210, MPI_COMM_WORLD, ISTATUS)
             IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(17, IT1, IT2)
-            CALL RECEIVE_CASE_RESULTS(IRANK_FROM)
+            CALL RECEIVE_CASE_RESULTS(IRANK_FROM, IT1)
             TOTALCASESRUN = TOTALCASESRUN + 1
 
             NEXT_CASE = NEXT_CASE + 1
@@ -932,7 +929,7 @@ IF (MODE .NE. 2) THEN
          DO
             CALL MPI_RECV(ICASE, 1, MPI_INTEGER, 0, 1234, MPI_COMM_WORLD, ISTATUS)
             IF (ICASE .GT. NUM_CASES_TOTAL) EXIT
-            CALL RUN_CASE(ICASE)
+            CALL RUN_CASE(ICASE, SEED_BASE, IT1)
             IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
             CALL SEND_CASE_RESULTS(ICASE)
             IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(16, IT1, IT2)
@@ -966,7 +963,7 @@ IF (MODE .NE. 2) THEN
       
       IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(13, IT1, IT2)
 
-      IF (.NOT. IS_VIRTUAL_RUN) CALL SEED_FOR_CASE(ICASE)
+      IF (.NOT. IS_VIRTUAL_RUN) CALL SEED_FOR_CASE(ICASE, SEED_BASE)
       IF (NUM_MONTE_CARLO_VARIABLES .GT. 0 ) CALL RANDOM_NUMBER(COEFFS(:))
       IF (NUM_RASTERS_TO_PERTURB .GT. 0) CALL PERTURB_RASTERS(COEFFS(:))
 
@@ -1023,7 +1020,7 @@ IF (MODE .NE. 2) THEN
 
             IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(17, IT1, IT2)
 
-            CALL RECEIVE_CASE_RESULTS(IRANK_FROM)
+            CALL RECEIVE_CASE_RESULTS(IRANK_FROM, IT1)
             TOTALCASESRUN = TOTALCASESRUN + 1
             ! (Removed an unmatched MPI_SEND(ICASE, tag 1234) left over from the pre-memopt dispatcher;
             !  in WINDOWED mode no rank ever receives tag 1234, so those messages were leaked.)
@@ -1049,240 +1046,6 @@ ENDIF !MODE .NE. 2
 CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
 
 CALL SHUTDOWN()
-
-CONTAINS
-
-! *****************************************************************************
-SUBROUTINE RUN_CASE(ICASE)
-! *****************************************************************************
-! Runs one ensemble member end to end on this rank (CASE_SCHEDULING = 'DYNAMIC'). Mirrors the per-case
-! steps of the WINDOWED loop, minus its collective calls.
-
-INTEGER, INTENT(IN) :: ICASE
-
-IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
-IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(12, IT1, IT2)
-
-IWX_BAND = STATS_IWX_BAND_START(ICASE)
-
-CALL SEED_FOR_CASE(ICASE)
-IF (NUM_MONTE_CARLO_VARIABLES .GT. 0 ) CALL RANDOM_NUMBER(COEFFS(:))
-IF (NUM_RASTERS_TO_PERTURB .GT. 0) CALL PERTURB_RASTERS(COEFFS(:))
-IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(14, IT1, IT2)
-
-IF (ENABLE_SPOTTING .AND. STOCHASTIC_SPOTTING) CALL SET_SPOTTING_PARAMETERS(COEFFS(:))
-IF (NUM_PARAMETERS_MISC .GT. 0) CALL SET_MISC_PARAMETERS(COEFFS(:))
-
-! Rank 0 only runs cases itself when NPROC == 1; record its coefficients directly (workers send them, tag 226)
-IF (IRANK_WORLD .EQ. 0 .AND. NUM_MONTE_CARLO_VARIABLES .GT. 0) COEFFS_UNSCALED_BY_CASE(ICASE,:) = COEFFS_UNSCALED(:)
-IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(15, IT1, IT2)
-
-CALL SYSTEM_CLOCK(IT1_LSP) ! Case run time is needed even when DUMP_TIMINGS is off
-CALL LEVEL_SET_PROPAGATION(IWX_BAND, ICASE, NTIMESTEPS, .FALSE.)
-
-WRITE(*,'(A,I0,A, I6, A, I7, A, F8.1, A)') '[',ICASE,"] Meteorology band ", IWX_BAND, ": Case # ", ICASE, &
-   " complete.  Fire area: ", STATS_SURFACE_FIRE_AREA(ICASE), " acres."
-IF (DUMP_TIMINGS) TIMINGS(IRANK_HOST+1,80) = TIMINGS(IRANK_HOST+1,80) + STATS_WALL_CLOCK_TIME(ICASE)
-
-! *****************************************************************************
-END SUBROUTINE RUN_CASE
-! *****************************************************************************
-
-! *****************************************************************************
-SUBROUTINE SEED_FOR_CASE(ICASE)
-! *****************************************************************************
-! Reseeds this rank's random number generator for case ICASE so that the case's Monte Carlo
-! coefficients and all stochastic draws during the case are a function of (SEED_BASE, ICASE) only.
-
-INTEGER, INTENT(IN) :: ICASE
-INTEGER :: NSEED, II
-INTEGER, ALLOCATABLE, DIMENSION(:) :: KCASE
-
-CALL RANDOM_SEED(SIZE=NSEED)
-ALLOCATE(KCASE(NSEED))
-DO II = 1, NSEED
-   KCASE(II) = INT(MOD(INT(SEED_BASE,8) + 7919_8*INT(ICASE,8) + INT(II,8), 2147483647_8))
-ENDDO
-CALL RANDOM_SEED(PUT=KCASE)
-DEALLOCATE(KCASE)
-
-! *****************************************************************************
-END SUBROUTINE SEED_FOR_CASE
-! *****************************************************************************
-
-! *****************************************************************************
-SUBROUTINE SEND_CASE_RESULTS(ICASE)
-! *****************************************************************************
-! Worker rank -> rank 0: announce a finished case (tag 210) and send its per-case results.
-! Matched by RECEIVE_CASE_RESULTS. Used by both CASE_SCHEDULING modes.
-
-INTEGER, INTENT(IN) :: ICASE
-
-            CALL MPI_SEND(IRANK_WORLD, 1, MPI_INTEGER, 0, 210, MPI_COMM_WORLD, IERR) ! This tells IRANK_WORLD0 which rank just finished
-            CALL MPI_SEND(ICASE, 1, MPI_INTEGER, 0, 211, MPI_COMM_WORLD, IERR)
-            IF (NUM_MONTE_CARLO_VARIABLES .GT. 0) THEN
-               CALL MPI_SEND(COEFFS_UNSCALED(:), NUM_MONTE_CARLO_VARIABLES, MPI_REAL, 0, 226, MPI_COMM_WORLD, IERR)
-            ENDIF
-
-            IF (CALCULATE_TIMES_BURNED) THEN
-               N = LIST_BURNED%NUM_NODES_PREVIOUS
-               CALL MPI_SEND(N                     , 1, MPI_INTEGER, 0, 212, MPI_COMM_WORLD, IERR)
-               CALL MPI_SEND(BINARY_OUTPUTS_IX(1:N), N, MPI_SHORT  , 0, 213, MPI_COMM_WORLD, IERR)
-               CALL MPI_SEND(BINARY_OUTPUTS_IY(1:N), N, MPI_SHORT  , 0, 214, MPI_COMM_WORLD, IERR)
-               IF (CALCULATE_FLAME_LENGTH_STATS) CALL MPI_SEND(BINARY_OUTPUTS_FLAME_LENGTH(1:N), N, MPI_REAL  , 0, 215, MPI_COMM_WORLD, IERR)
-            ENDIF
-
-            IF (USE_EMBER_COUNT_BINS) THEN
-               N = INT(STATS_NEMBERS(ICASE))
-               CALL MPI_SEND(N                       , 1, MPI_INTEGER, 0, 222, MPI_COMM_WORLD, IERR)
-               CALL MPI_SEND(EMBER_OUTPUTS_IX   (1:N), N, MPI_SHORT  , 0, 223, MPI_COMM_WORLD, IERR)
-               CALL MPI_SEND(EMBER_OUTPUTS_IY   (1:N), N, MPI_SHORT  , 0, 224, MPI_COMM_WORLD, IERR)
-               CALL MPI_SEND(EMBER_OUTPUTS_COUNT(1:N), N, MPI_SHORT  , 0, 225, MPI_COMM_WORLD, IERR)
-            ENDIF
-
-! *****************************************************************************
-END SUBROUTINE SEND_CASE_RESULTS
-! *****************************************************************************
-
-! *****************************************************************************
-SUBROUTINE RECEIVE_CASE_RESULTS(IRANK_FROM)
-! *****************************************************************************
-! Rank 0: after receiving tag 210 from IRANK_FROM, receive that case's results and accumulate them
-! (Monte Carlo coefficients, times burned / flame length stats, ember count bins).
-! Matched by SEND_CASE_RESULTS. Used by both CASE_SCHEDULING modes.
-
-INTEGER, INTENT(IN) :: IRANK_FROM
-
-            CALL MPI_RECV(ICASE_RECV, 1, MPI_INTEGER, IRANK_FROM, 211, MPI_COMM_WORLD, ISTATUS)
-            IF (NUM_MONTE_CARLO_VARIABLES .GT. 0) THEN
-               CALL MPI_RECV(COEFFS_UNSCALED, NUM_MONTE_CARLO_VARIABLES, MPI_REAL, IRANK_FROM, 226, MPI_COMM_WORLD, ISTATUS)
-               COEFFS_UNSCALED_BY_CASE(ICASE_RECV,:) = COEFFS_UNSCALED(:)
-            ENDIF
-
-            IF (CALCULATE_TIMES_BURNED) THEN
-               CALL MPI_RECV(N                     , 1, MPI_INTEGER, IRANK_FROM, 212, MPI_COMM_WORLD, ISTATUS)
-               CALL MPI_RECV(BINARY_OUTPUTS_IX(1:N), N, MPI_SHORT  , IRANK_FROM, 213, MPI_COMM_WORLD, ISTATUS)
-               CALL MPI_RECV(BINARY_OUTPUTS_IY(1:N), N, MPI_SHORT  , IRANK_FROM, 214, MPI_COMM_WORLD, ISTATUS)
-
-               IF (CALCULATE_FLAME_LENGTH_STATS) CALL MPI_RECV(BINARY_OUTPUTS_FLAME_LENGTH(1:N), N, MPI_REAL  , IRANK_FROM, 215, MPI_COMM_WORLD, ISTATUS)
-
-               IF (DUMP_HOURLY_RASTERS) THEN
-                  DO I = 1, N
-                     IX = BINARY_OUTPUTS_IX(I)
-                     IY = BINARY_OUTPUTS_IY(I)
-                     IBAND = STATS_IWX_SERIAL_BAND(ICASE_RECV)
-                     TIMES_BURNED%R4(IX,IY,1) = TIMES_BURNED%R4(IX,IY,1) + 1.
-                     TIMES_BURNED_HOURLY%R4(IX,IY,IBAND) = TIMES_BURNED_HOURLY%R4(IX,IY,IBAND) + 1.
-                  ENDDO
-               ELSE
-                  DO I = 1, N
-                     IX = BINARY_OUTPUTS_IX(I)
-                     IY = BINARY_OUTPUTS_IY(I)
-                     IF (IX .LT. 1 .OR. IX .GT. ANALYSIS_NCOLS) CYCLE
-                     IF (IY .LT. 1 .OR. IY .GT. ANALYSIS_NROWS) CYCLE
-
-                     TIMES_BURNED%R4(IX,IY,1) = TIMES_BURNED%R4(IX,IY,1) + 1.
-                  ENDDO
-               ENDIF
-
-               IF (CALCULATE_FLAME_LENGTH_STATS) THEN
-                  DO I = 1, N
-                     IX = BINARY_OUTPUTS_IX(I)
-                     IY = BINARY_OUTPUTS_IY(I)
-                     IF (IX .LT. 1 .OR. IX .GT. ANALYSIS_NCOLS) CYCLE
-                     IF (IY .LT. 1 .OR. IY .GT. ANALYSIS_NROWS) CYCLE
-                     FLAME_LENGTH_SUM%R4(IX,IY,1) = FLAME_LENGTH_SUM%R4(IX,IY,1) + BINARY_OUTPUTS_FLAME_LENGTH(I)
-                     IF (BINARY_OUTPUTS_FLAME_LENGTH(I) .GT. FLAME_LENGTH_MAX%R4(IX,IY,1) ) THEN
-                        FLAME_LENGTH_MAX%R4(IX,IY,1) = BINARY_OUTPUTS_FLAME_LENGTH(I)
-                     ENDIF
-                  ENDDO
-
-                  IF (USE_FLAME_LENGTH_BINS) THEN
-                     DO I = 1, N
-                        IX = BINARY_OUTPUTS_IX(I)
-                        IY = BINARY_OUTPUTS_IY(I)
-                        IF (IX .LT. 1 .OR. IX .GT. ANALYSIS_NCOLS) CYCLE
-                        IF (IY .LT. 1 .OR. IY .GT. ANALYSIS_NROWS) CYCLE
-
-                        DO IBIN = 1, NUM_FLAME_LENGTH_BINS
-                           IF (BINARY_OUTPUTS_FLAME_LENGTH(I) .GE. FLAME_LENGTH_BIN_LO(IBIN) ) THEN
-                              IF (BINARY_OUTPUTS_FLAME_LENGTH(I) .LT. FLAME_LENGTH_BIN_HI(IBIN) ) THEN
-                                 FLAME_LENGTH_BIN_COUNT%I2(IX,IY,IBIN) = FLAME_LENGTH_BIN_COUNT%I2(IX,IY,IBIN) + 1
-                              ENDIF
-                           ENDIF
-                        ENDDO
-                     ENDDO
-                  ENDIF
-               ENDIF
-
-            ENDIF
-
-            IF (USE_EMBER_COUNT_BINS) THEN
-               IF (ALLOCATED(EMBER_OUTPUTS_IX)) THEN
-                  DEALLOCATE (EMBER_OUTPUTS_IX)
-                  DEALLOCATE (EMBER_OUTPUTS_IY)
-                  DEALLOCATE (EMBER_OUTPUTS_COUNT)
-               ENDIF
-
-               CALL MPI_RECV(N, 1, MPI_INTEGER, IRANK_FROM, 222, MPI_COMM_WORLD, ISTATUS)
-
-               ALLOCATE(EMBER_OUTPUTS_IX   (1:N))
-               ALLOCATE(EMBER_OUTPUTS_IY   (1:N))
-               ALLOCATE(EMBER_OUTPUTS_COUNT(1:N))
-
-               CALL MPI_RECV(EMBER_OUTPUTS_IX   (1:N), N, MPI_SHORT, IRANK_FROM, 223, MPI_COMM_WORLD, ISTATUS)
-               CALL MPI_RECV(EMBER_OUTPUTS_IY   (1:N), N, MPI_SHORT, IRANK_FROM, 224, MPI_COMM_WORLD, ISTATUS)
-               CALL MPI_RECV(EMBER_OUTPUTS_COUNT(1:N), N, MPI_SHORT, IRANK_FROM, 225, MPI_COMM_WORLD, ISTATUS)
-
-               DO I = 1, N
-                  IF (EMBER_OUTPUTS_COUNT(I) .GT. 0) THEN
-                     IX = EMBER_OUTPUTS_IX(I)
-                     IY = EMBER_OUTPUTS_IY(I)
-                     IF (IX .LT. 1 .OR. IX .GT. ANALYSIS_NCOLS) CYCLE
-                     IF (IY .LT. 1 .OR. IY .GT. ANALYSIS_NROWS) CYCLE
-                     DO IBIN = 1, NUM_EMBER_COUNT_BINS
-                        IF (EMBER_OUTPUTS_COUNT(I) .GT. EMBER_COUNT_BIN_LO(IBIN) ) THEN
-                           IF (EMBER_OUTPUTS_COUNT(I) .LE. EMBER_COUNT_BIN_HI(IBIN) ) THEN
-                              EMBER_BIN_COUNT%I2(IX,IY,IBIN) = EMBER_BIN_COUNT%I2(IX,IY,IBIN) + 1
-                              CYCLE
-                           ENDIF
-                        ENDIF
-                     ENDDO
-                  ENDIF
-               ENDDO
-
-            ENDIF
-
-            IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(18, IT1, IT2)
-
-! *****************************************************************************
-END SUBROUTINE RECEIVE_CASE_RESULTS
-! *****************************************************************************
-
-! *****************************************************************************
-SUBROUTINE DUMP_HEADFIRE_RASTER(DOIT, RASTER, PREFIX)
-! *****************************************************************************
-! Mode-2 helper: if DOIT, build the output filename from PREFIX plus the
-! host-associated weather-band digits and ensemble-member tag (ENS_TAG), then
-! write RASTER. Collapses seven near-identical DUMP_* blocks into one call each.
-
-LOGICAL, INTENT(IN) :: DOIT
-TYPE(RASTER_TYPE), INTENT(INOUT) :: RASTER
-CHARACTER(*), INTENT(IN) :: PREFIX
-CHARACTER(400) :: FNL
-
-IF (.NOT. DOIT) RETURN
-
-IF (USE_FOUR_DIGITS_IN_IWX_BAND) THEN
-   FNL = TRIM(PREFIX) // FOUR_IWX_BAND // TRIM(ENS_TAG)
-ELSE
-   FNL = TRIM(PREFIX) // THREE_IWX_BAND // TRIM(ENS_TAG)
-ENDIF
-CALL WRITE_BIL_RASTER(RASTER, OUTPUTS_DIRECTORY, FNL, CONVERT_TO_GEOTIFF, .TRUE., IWX_BAND + IWX_MEM_BAND - 1)
-
-! *****************************************************************************
-END SUBROUTINE DUMP_HEADFIRE_RASTER
-! *****************************************************************************
 
 ! *****************************************************************************
 END PROGRAM ELMFIRE

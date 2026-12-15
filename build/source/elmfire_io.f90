@@ -1320,6 +1320,33 @@ END SUBROUTINE WRITE_BIL_RASTER
 ! *****************************************************************************
 
 ! *****************************************************************************
+SUBROUTINE DUMP_HEADFIRE_RASTER(DOIT, RASTER, PREFIX, IBAND, ENS_TAG)
+! *****************************************************************************
+! Mode-2 helper: if DOIT, write RASTER to <PREFIX><band digits><ENS_TAG>, where
+! IBAND is the global weather band and ENS_TAG the ensemble-member tag (or blank).
+
+LOGICAL, INTENT(IN) :: DOIT
+TYPE(RASTER_TYPE), INTENT(INOUT) :: RASTER
+CHARACTER(*), INTENT(IN) :: PREFIX, ENS_TAG
+INTEGER, INTENT(IN) :: IBAND
+CHARACTER(4) :: BAND_DIGITS
+CHARACTER(400) :: FNL
+
+IF (.NOT. DOIT) RETURN
+
+IF (USE_FOUR_DIGITS_IN_IWX_BAND) THEN
+   WRITE(BAND_DIGITS,'(I4.4)') IBAND
+ELSE
+   WRITE(BAND_DIGITS,'(I3.3)') IBAND
+ENDIF
+FNL = TRIM(PREFIX) // TRIM(BAND_DIGITS) // TRIM(ENS_TAG)
+CALL WRITE_BIL_RASTER(RASTER, OUTPUTS_DIRECTORY, FNL, CONVERT_TO_GEOTIFF, .TRUE., IBAND)
+
+! *****************************************************************************
+END SUBROUTINE DUMP_HEADFIRE_RASTER
+! *****************************************************************************
+
+! *****************************************************************************
 !> Parse .xml metadata of INDIR/FN.bsq raster file, save as RASTER metadata. Can delete files after use.
 SUBROUTINE READ_BSQ_XML_HEADER(RASTER,INDIR,FN,DELETE_INTERMEDIATE_FILES)
 ! *****************************************************************************

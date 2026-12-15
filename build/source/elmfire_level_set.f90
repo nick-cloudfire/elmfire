@@ -3358,5 +3358,43 @@ END SUBROUTINE LAGRANGIAN_SPOTTING_MAIN
 #endif
 
 ! *****************************************************************************
+SUBROUTINE RUN_CASE(ICASE, SEED_BASE, IT1)
+! *****************************************************************************
+! Runs one ensemble member end to end on this rank (CASE_SCHEDULING = 'DYNAMIC'). Mirrors the per-case
+! steps of the WINDOWED loop, minus its collective calls.
+
+INTEGER, INTENT(IN) :: ICASE, SEED_BASE
+INTEGER, INTENT(INOUT) :: IT1 ! caller's profiling clock
+INTEGER :: IT2, IWX_BAND, NTIMESTEPS
+
+IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
+IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(12, IT1, IT2)
+
+IWX_BAND = STATS_IWX_BAND_START(ICASE)
+
+CALL SEED_FOR_CASE(ICASE, SEED_BASE)
+IF (NUM_MONTE_CARLO_VARIABLES .GT. 0 ) CALL RANDOM_NUMBER(COEFFS(:))
+IF (NUM_RASTERS_TO_PERTURB .GT. 0) CALL PERTURB_RASTERS(COEFFS(:))
+IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(14, IT1, IT2)
+
+IF (ENABLE_SPOTTING .AND. STOCHASTIC_SPOTTING) CALL SET_SPOTTING_PARAMETERS(COEFFS(:))
+IF (NUM_PARAMETERS_MISC .GT. 0) CALL SET_MISC_PARAMETERS(COEFFS(:))
+
+! Rank 0 only runs cases itself when NPROC == 1; record its coefficients directly (workers send them, tag 226)
+IF (IRANK_WORLD .EQ. 0 .AND. NUM_MONTE_CARLO_VARIABLES .GT. 0) COEFFS_UNSCALED_BY_CASE(ICASE,:) = COEFFS_UNSCALED(:)
+IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(15, IT1, IT2)
+
+CALL SYSTEM_CLOCK(IT1_LSP) ! Case run time is needed even when DUMP_TIMINGS is off
+CALL LEVEL_SET_PROPAGATION(IWX_BAND, ICASE, NTIMESTEPS, .FALSE.)
+
+WRITE(*,'(A,I0,A, I6, A, I7, A, F8.1, A)') '[',ICASE,"] Meteorology band ", IWX_BAND, ": Case # ", ICASE, &
+   " complete.  Fire area: ", STATS_SURFACE_FIRE_AREA(ICASE), " acres."
+IF (DUMP_TIMINGS) TIMINGS(IRANK_HOST+1,80) = TIMINGS(IRANK_HOST+1,80) + STATS_WALL_CLOCK_TIME(ICASE)
+
+! *****************************************************************************
+END SUBROUTINE RUN_CASE
+! *****************************************************************************
+
+! *****************************************************************************
 END MODULE
 ! *****************************************************************************
