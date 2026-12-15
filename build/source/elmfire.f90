@@ -28,13 +28,15 @@ INTEGER :: COLOR, I, IASP, IBAND, IBIN, ICASE, ICASE_RECV, ICOL, IERR=0, IOS, &
            IRANK_TO_RUN_METEOROLOGY_BAND(0:10000)=-1,  IWX_BAND, &
            IRANK_FROM, IROW, IT1, IT2, IX, IY, IWD20_TIMES10, M, N, &
            NTIMESTEPS, TOTALCASESRUN, IWX_MEM_BAND, DONE_CASES, DONE_CASES_LOCAL, &
-           DONE_CASES_PREV, IENS, N_ENS_MODE2, J, LU_COEFF, IWORK
+           DONE_CASES_PREV, IENS, N_ENS_MODE2, J, LU_COEFF, IWORK, &
+           IDEST, NEXT_CASE, ICASE_SEND ! CASE_SCHEDULING = 'DYNAMIC' dispatcher
 
 ! Mode 2 Monte Carlo coefficient log (per weather band x ensemble member):
 REAL, ALLOCATABLE, DIMENSION(:,:,:) :: COEFFS_MODE2, COEFFS_MODE2_GLOBAL
 CHARACTER(2000) :: COEFF_HEADER
 
 INTEGER, ALLOCATABLE, DIMENSION(:) :: K
+INTEGER :: SEED_BASE ! Per-case seeding: each case reseeds from SEED_BASE + ICASE (see SEED_FOR_CASE)
 
 LOGICAL :: GOOD_INPUTS, IS_VIRTUAL_RUN
 
@@ -198,11 +200,19 @@ CALL READ_CALIBRATION_BY_PYROME
 CALL RANDOM_SEED(SIZE=M)
 ALLOCATE(K(M))
 
+! Every rank starts from the same seed base. Ensemble members are made distinct and reproducible by
+! SEED_FOR_CASE, which reseeds at the start of each case from (SEED_BASE, ICASE). A case's coefficients
+! and stochastic draws then depend only on SEED_BASE and ICASE - not on which rank runs it, NPROC,
+! CASE_SCHEDULING, or what that rank ran before - so members are paired across scenarios.
 IF (RANDOMIZE_RANDOM_SEED) THEN
-   K(:) = (IT1/1000) * (IRANK_WORLD+1) * (/ (I, I = 1, M) /) !IT1 is from earlier call to SYSTEM_CLOCK
+   SEED_BASE = MOD(ABS(IT1), 2000000000) !IT1 is from earlier call to SYSTEM_CLOCK
+   CALL MPI_BCAST(SEED_BASE, 1, MPI_INTEGER, 0, MPI_COMM_WORLD, IERR)
 ELSE
-   K(:) = SEED !+ IRANK_WORLD
+   SEED_BASE = SEED
 ENDIF
+IF (IRANK_WORLD .EQ. 0) WRITE(*,'(A,I0,A)') ' Random seed base: ', SEED_BASE, &
+   '  (replay with SEED = this value and RANDOMIZE_RANDOM_SEED = .FALSE.)'
+K(:) = SEED_BASE
 CALL RANDOM_SEED(PUT=K(1:M))
 
 CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
@@ -282,12 +292,36 @@ IF (IRANK_WORLD .EQ. 0) WRITE(*,*) 'Reading weather, fuel, and topography raster
 IF (METEOROLOGY_BAND_STOP .le. 0) METEOROLOGY_BAND_STOP = WS%NBANDS
 IF (NUM_METEOROLOGY_TIMES .le. 0) NUM_METEOROLOGY_TIMES = WS%NBANDS
 
+! Resolve CASE_SCHEDULING (identical on every rank). DYNAMIC requires the whole weather record to be resident
+! (WX_NBANDS, sized in SETUP_SHARED_MEMORY_1, equals WS%NBANDS), because ranks then sit at different simulated
+! times and cannot share a sliding weather window.
+DYNAMIC_CASE_SCHEDULING = .FALSE.
+IF (TRIM(CASE_SCHEDULING) .NE. 'WINDOWED') THEN
+   IF (WX_NBANDS .EQ. WS%NBANDS .AND. .NOT. (CSV_FIXED_IGNITION_LOCATIONS .AND. ONLY_READ_NEEDED_WX_BANDS)) THEN
+      DYNAMIC_CASE_SCHEDULING = .TRUE.
+   ELSEIF (TRIM(CASE_SCHEDULING) .EQ. 'DYNAMIC' .AND. IRANK_WORLD .EQ. 0) THEN
+      WRITE(*,'(A,I0,A,I0,A)') " WARNING: CASE_SCHEDULING = 'DYNAMIC' needs all ", WS%NBANDS, &
+         " weather bands in memory (WX_BANDS_KEPT_IN_MEM = ", WX_BANDS_KEPT_IN_MEM, "); using 'WINDOWED' instead."
+   ENDIF
+ENDIF
+IF (IRANK_WORLD .EQ. 0) THEN
+   IF (DYNAMIC_CASE_SCHEDULING) THEN
+      WRITE(*,*) 'Case scheduling: DYNAMIC (all weather bands resident)'
+   ELSE
+      WRITE(*,*) 'Case scheduling: WINDOWED'
+   ENDIF
+ENDIF
+
 IF (USE_TILED_IO) THEN
    CALL READ_FUEL_TOPOGRAPHY_TILED
 ELSE
    CALL READ_FUEL_TOPOGRAPHY
 ENDIF
-CALL UPDATE_WEATHER_SLICE(1,min(METEOROLOGY_BAND_STOP,WX_BANDS_KEPT_IN_MEM))
+IF (DYNAMIC_CASE_SCHEDULING) THEN
+   CALL UPDATE_WEATHER_SLICE(1,WS%NBANDS) ! Load the full record once; never reloaded in DYNAMIC mode
+ELSE
+   CALL UPDATE_WEATHER_SLICE(1,min(METEOROLOGY_BAND_STOP,WX_BANDS_KEPT_IN_MEM))
+ENDIF
 
 ! Aspect belongs to the static terrain: rotate once, before distributing it.
 IF (NPROC > 1) CALL MPI_WIN_FENCE(0, WIN_ASP, IERR)
@@ -301,6 +335,17 @@ ENDIF
 
    CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
    IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(5, IT1, IT2)
+
+! Derived rasters (WAF, 1-cos(slope), ISNONBURNABLE) are built here, before CHECK_INPUTS and
+! DETERMINE_NUM_CASES_TOTAL, because both test ignition pixels against ISNONBURNABLE.
+! The fuel model clamp must precede INIT_RASTERS (it sets ISNONBURNABLE and indexes the fuel table by FBFM).
+if (trim(SURFACE_SPREAD_MODEL) .eq. "ROTHERMEL") THEN
+   WHERE(FBFM%I2(:,:,1) .GT. 303) FBFM%I2(:,:,1) = 256
+   WHERE(FBFM%I2(:,:,1) .LT.   0) FBFM%I2(:,:,1) =  99
+ENDIF
+CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
+IF (IRANK_HOST .EQ. 0) CALL INIT_RASTERS
+CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
 
 IF (IRANK_WORLD .EQ. 0) THEN
    CALL CHECK_INPUTS(GOOD_INPUTS)
@@ -346,10 +391,7 @@ ENDIF
 
 !-----------------------------------------------------------------------------------------------------------------
 
-if (SURFACE_MODEL_ROTHERMEL) THEN
-   WHERE(FBFM%I2(:,:,1) .GT. 303) FBFM%I2(:,:,1) = 256
-   WHERE(FBFM%I2(:,:,1) .LT.   0) FBFM%I2(:,:,1) =  99
-ENDIF
+! (Fuel model clamp moved ahead of INIT_RASTERS, before CHECK_INPUTS)
 
 IF (USE_PYROMES .AND. ADJUSTMENT_FACTORS_BY_PYROME) THEN
    DO IY = 1, FBFM%NROWS
@@ -403,7 +445,9 @@ IF (MODE .EQ. 1 .OR. MODE .EQ. 3) THEN
    CALL ALLOCATE_EMPTY_RASTER(ANALYSIS_SURFACE_FIRE, R%NCOLS, R%NROWS, 1, R%XLLCORNER, R%YLLCORNER, R%CELLSIZE, R%NODATA_VALUE, 'SIGNEDINT ')
 ENDIF
 
-IF (IRANK_HOST .EQ. 0) CALL INIT_RASTERS
+! INIT_RASTERS now runs before CHECK_INPUTS; the ignition mask adjustment stays here, after
+! DETERMINE_NUM_CASES_TOTAL, to keep its original behavior
+IF (IRANK_HOST .EQ. 0) CALL APPLY_ADD_TO_IGNITION_MASK
 
 CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
 IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(7, IT1, IT2)
@@ -835,6 +879,63 @@ IF (MODE .NE. 2) THEN
       WRITE(*,*) TRIM(MESSAGESTR)
    ENDIF
 
+   IF (DYNAMIC_CASE_SCHEDULING) THEN
+   ! ---------------------------------------------------------------------------------------------------------
+   ! CASE_SCHEDULING = 'DYNAMIC': rank 0 hands the next case to whichever worker finishes first and gathers each
+   ! case's results; workers never wait for each other. The full weather record is resident, so there are no
+   ! collective weather reloads inside LEVEL_SET_PROPAGATION.
+   ! Protocol (no unmatched messages): rank 0 sends every worker one initial case number (tag 1234); after each
+   ! completed case (tag 210 + results) it replies with exactly one next case number. A case number greater than
+   ! NUM_CASES_TOTAL tells the worker to stop.
+   ! ---------------------------------------------------------------------------------------------------------
+      IF (MODE .EQ. 3) THEN ! The MODE 3 fire-potential pass above moved the weather window; restore the full record
+         CALL UPDATE_WEATHER_SLICE(1,WS%NBANDS)
+         CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
+      ENDIF
+      MIN_IWX_BAND = 1 ! Resident weather starts at band 1; LEVEL_SET_PROPAGATION indexes weather from MIN_IWX_BAND
+
+      IF (NPROC .EQ. 1) THEN
+         DO ICASE = 1, NUM_CASES_TOTAL
+            CALL RUN_CASE(ICASE)
+         ENDDO
+
+      ELSEIF (IRANK_WORLD .EQ. 0) THEN ! Dispatcher / results gatherer
+         NEXT_CASE = 0
+         DO IDEST = 1, NPROC - 1
+            NEXT_CASE = NEXT_CASE + 1
+            ICASE_SEND = MIN(NEXT_CASE, NUM_CASES_TOTAL + 1)
+            CALL MPI_SEND(ICASE_SEND, 1, MPI_INTEGER, IDEST, 1234, MPI_COMM_WORLD, IERR)
+         ENDDO
+
+         TOTALCASESRUN = 0
+         DO WHILE (TOTALCASESRUN .LT. NUM_CASES_TOTAL)
+            IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
+            CALL MPI_RECV(IRANK_FROM, 1, MPI_INTEGER, MPI_ANY_SOURCE, 210, MPI_COMM_WORLD, ISTATUS)
+            IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(17, IT1, IT2)
+            CALL RECEIVE_CASE_RESULTS(IRANK_FROM)
+            TOTALCASESRUN = TOTALCASESRUN + 1
+
+            NEXT_CASE = NEXT_CASE + 1
+            ICASE_SEND = MIN(NEXT_CASE, NUM_CASES_TOTAL + 1)
+            CALL MPI_SEND(ICASE_SEND, 1, MPI_INTEGER, IRANK_FROM, 1234, MPI_COMM_WORLD, IERR)
+            IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(19, IT1, IT2)
+         ENDDO
+
+      ELSE ! Worker
+         DO
+            CALL MPI_RECV(ICASE, 1, MPI_INTEGER, 0, 1234, MPI_COMM_WORLD, ISTATUS)
+            IF (ICASE .GT. NUM_CASES_TOTAL) EXIT
+            CALL RUN_CASE(ICASE)
+            IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
+            CALL SEND_CASE_RESULTS(ICASE)
+            IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(16, IT1, IT2)
+         ENDDO
+      ENDIF
+
+   ELSE
+   ! ---------------------------------------------------------------------------------------------------------
+   ! CASE_SCHEDULING = 'WINDOWED' (default): lockstep rounds of NPROC cases sharing a sliding weather window
+   ! ---------------------------------------------------------------------------------------------------------
    DONE_CASES = 0
    DONE_CASES_LOCAL = 0
    DO WHILE (DONE_CASES .LT. NUM_CASES_TOTAL)
@@ -857,7 +958,8 @@ IF (MODE .NE. 2) THEN
       call MPI_Allreduce(IWX_BAND, MIN_IWX_BAND, 1, MPI_INTEGER, MPI_MIN, MPI_COMM_WORLD, ierr)
       
       IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(13, IT1, IT2)
-   
+
+      IF (.NOT. IS_VIRTUAL_RUN) CALL SEED_FOR_CASE(ICASE)
       IF (NUM_MONTE_CARLO_VARIABLES .GT. 0 ) CALL RANDOM_NUMBER(COEFFS(:))
       IF (NUM_RASTERS_TO_PERTURB .GT. 0) CALL PERTURB_RASTERS(COEFFS(:))
 
@@ -896,7 +998,119 @@ IF (MODE .NE. 2) THEN
          WRITE(*,'(A,I0,A, I6, A, I7, A, F8.1, A)') '[',ICASE,"] Meteorology band ", IWX_BAND, ": Case # ", ICASE, " complete.  Fire area: ", STATS_SURFACE_FIRE_AREA(ICASE), " acres."
          IF (DUMP_TIMINGS) TIMINGS(IRANK_HOST+1,80) = TIMINGS(IRANK_HOST+1,80) + STATS_WALL_CLOCK_TIME(ICASE)
          IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
-         IF (NPROC .GT. 1 .and. IRANK_WORLD .ne. 0) THEN
+         IF (NPROC .GT. 1 .and. IRANK_WORLD .ne. 0) CALL SEND_CASE_RESULTS(ICASE)
+      endif
+      IF (IRANK_WORLD .EQ. 0 .AND. NPROC .GT. 1) THEN
+         ! Receive exactly one message from every OTHER rank that completed a real (non-virtual)
+         ! case this round. That count is (cases completed this round) - 1, because rank 0 ran one
+         ! of those cases itself and never sends to itself. Using mod(DONE_CASES, NPROC) here was
+         ! wrong: in a fully-subscribed round it is 0 (rank 0 under-receives, leaking messages into
+         ! MPI's buffer), and when oversubscribed (NPROC > NUM_CASES_TOTAL) it exceeds the number of
+         ! senders by one, so the final MPI_RECV blocks forever and the run stalls.
+         TOTALCASESRUN = 0
+         DO WHILE (TOTALCASESRUN .LT. (DONE_CASES - DONE_CASES_PREV - 1))
+
+            IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
+
+            CALL MPI_RECV(IRANK_FROM, 1, MPI_INTEGER, MPI_ANY_SOURCE, 210, MPI_COMM_WORLD, ISTATUS)
+
+            IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(17, IT1, IT2)
+
+            CALL RECEIVE_CASE_RESULTS(IRANK_FROM)
+            TOTALCASESRUN = TOTALCASESRUN + 1
+            ! (Removed an unmatched MPI_SEND(ICASE, tag 1234) left over from the pre-memopt dispatcher;
+            !  in WINDOWED mode no rank ever receives tag 1234, so those messages were leaked.)
+
+         IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(19, IT1, IT2)
+
+         ENDDO
+      ENDIF
+      IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(16, IT1, IT2)
+   ENDDO
+   ENDIF ! DYNAMIC_CASE_SCHEDULING
+
+   CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
+
+   IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(21, IT1, IT2)
+
+   CALL POSTPROCESS()
+
+   IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(22, IT1, IT2)
+
+ENDIF !MODE .NE. 2
+
+CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
+
+CALL SHUTDOWN()
+
+CONTAINS
+
+! *****************************************************************************
+SUBROUTINE RUN_CASE(ICASE)
+! *****************************************************************************
+! Runs one ensemble member end to end on this rank (CASE_SCHEDULING = 'DYNAMIC'). Mirrors the per-case
+! steps of the WINDOWED loop, minus its collective calls.
+
+INTEGER, INTENT(IN) :: ICASE
+
+IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
+IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(12, IT1, IT2)
+
+IWX_BAND = STATS_IWX_BAND_START(ICASE)
+
+CALL SEED_FOR_CASE(ICASE)
+IF (NUM_MONTE_CARLO_VARIABLES .GT. 0 ) CALL RANDOM_NUMBER(COEFFS(:))
+IF (NUM_RASTERS_TO_PERTURB .GT. 0) CALL PERTURB_RASTERS(COEFFS(:))
+IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(14, IT1, IT2)
+
+IF (ENABLE_SPOTTING .AND. STOCHASTIC_SPOTTING) CALL SET_SPOTTING_PARAMETERS(COEFFS(:))
+IF (NUM_PARAMETERS_MISC .GT. 0) CALL SET_MISC_PARAMETERS(COEFFS(:))
+
+! Rank 0 only runs cases itself when NPROC == 1; record its coefficients directly (workers send them, tag 226)
+IF (IRANK_WORLD .EQ. 0 .AND. NUM_MONTE_CARLO_VARIABLES .GT. 0) COEFFS_UNSCALED_BY_CASE(ICASE,:) = COEFFS_UNSCALED(:)
+IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(15, IT1, IT2)
+
+CALL SYSTEM_CLOCK(IT1_LSP) ! Case run time is needed even when DUMP_TIMINGS is off
+CALL LEVEL_SET_PROPAGATION(IWX_BAND, ICASE, NTIMESTEPS, .FALSE.)
+
+WRITE(*,'(A,I0,A, I6, A, I7, A, F8.1, A)') '[',ICASE,"] Meteorology band ", IWX_BAND, ": Case # ", ICASE, &
+   " complete.  Fire area: ", STATS_SURFACE_FIRE_AREA(ICASE), " acres."
+IF (DUMP_TIMINGS) TIMINGS(IRANK_HOST+1,80) = TIMINGS(IRANK_HOST+1,80) + STATS_WALL_CLOCK_TIME(ICASE)
+
+! *****************************************************************************
+END SUBROUTINE RUN_CASE
+! *****************************************************************************
+
+! *****************************************************************************
+SUBROUTINE SEED_FOR_CASE(ICASE)
+! *****************************************************************************
+! Reseeds this rank's random number generator for case ICASE so that the case's Monte Carlo
+! coefficients and all stochastic draws during the case are a function of (SEED_BASE, ICASE) only.
+
+INTEGER, INTENT(IN) :: ICASE
+INTEGER :: NSEED, II
+INTEGER, ALLOCATABLE, DIMENSION(:) :: KCASE
+
+CALL RANDOM_SEED(SIZE=NSEED)
+ALLOCATE(KCASE(NSEED))
+DO II = 1, NSEED
+   KCASE(II) = INT(MOD(INT(SEED_BASE,8) + 7919_8*INT(ICASE,8) + INT(II,8), 2147483647_8))
+ENDDO
+CALL RANDOM_SEED(PUT=KCASE)
+DEALLOCATE(KCASE)
+
+! *****************************************************************************
+END SUBROUTINE SEED_FOR_CASE
+! *****************************************************************************
+
+! *****************************************************************************
+SUBROUTINE SEND_CASE_RESULTS(ICASE)
+! *****************************************************************************
+! Worker rank -> rank 0: announce a finished case (tag 210) and send its per-case results.
+! Matched by RECEIVE_CASE_RESULTS. Used by both CASE_SCHEDULING modes.
+
+INTEGER, INTENT(IN) :: ICASE
+
             CALL MPI_SEND(IRANK_WORLD, 1, MPI_INTEGER, 0, 210, MPI_COMM_WORLD, IERR) ! This tells IRANK_WORLD0 which rank just finished
             CALL MPI_SEND(ICASE, 1, MPI_INTEGER, 0, 211, MPI_COMM_WORLD, IERR)
             IF (NUM_MONTE_CARLO_VARIABLES .GT. 0) THEN
@@ -919,23 +1133,18 @@ IF (MODE .NE. 2) THEN
                CALL MPI_SEND(EMBER_OUTPUTS_COUNT(1:N), N, MPI_SHORT  , 0, 225, MPI_COMM_WORLD, IERR)
             ENDIF
 
-         ENDIF   
-      endif
-      IF (IRANK_WORLD .EQ. 0 .AND. NPROC .GT. 1) THEN
-         ! Receive exactly one message from every OTHER rank that completed a real (non-virtual)
-         ! case this round. That count is (cases completed this round) - 1, because rank 0 ran one
-         ! of those cases itself and never sends to itself. Using mod(DONE_CASES, NPROC) here was
-         ! wrong: in a fully-subscribed round it is 0 (rank 0 under-receives, leaking messages into
-         ! MPI's buffer), and when oversubscribed (NPROC > NUM_CASES_TOTAL) it exceeds the number of
-         ! senders by one, so the final MPI_RECV blocks forever and the run stalls.
-         TOTALCASESRUN = 0
-         DO WHILE (TOTALCASESRUN .LT. (DONE_CASES - DONE_CASES_PREV - 1))
+! *****************************************************************************
+END SUBROUTINE SEND_CASE_RESULTS
+! *****************************************************************************
 
-            IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
+! *****************************************************************************
+SUBROUTINE RECEIVE_CASE_RESULTS(IRANK_FROM)
+! *****************************************************************************
+! Rank 0: after receiving tag 210 from IRANK_FROM, receive that case's results and accumulate them
+! (Monte Carlo coefficients, times burned / flame length stats, ember count bins).
+! Matched by SEND_CASE_RESULTS. Used by both CASE_SCHEDULING modes.
 
-            CALL MPI_RECV(IRANK_FROM, 1, MPI_INTEGER, MPI_ANY_SOURCE, 210, MPI_COMM_WORLD, ISTATUS)
-
-            IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(17, IT1, IT2)
+INTEGER, INTENT(IN) :: IRANK_FROM
 
             CALL MPI_RECV(ICASE_RECV, 1, MPI_INTEGER, IRANK_FROM, 211, MPI_COMM_WORLD, ISTATUS)
             IF (NUM_MONTE_CARLO_VARIABLES .GT. 0) THEN
@@ -1039,37 +1248,9 @@ IF (MODE .NE. 2) THEN
 
             IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(18, IT1, IT2)
 
-            TOTALCASESRUN = TOTALCASESRUN + 1
-
-            IF (TOTALCASESRUN .LT. NUM_CASES_TOTAL) THEN
-               ICASE = ICASE + 1
-            ELSE
-               ICASE = NUM_CASES_TOTAL + 1
-            ENDIF
-            CALL MPI_SEND(ICASE, 1, MPI_INTEGER, IRANK_FROM, 1234, MPI_COMM_WORLD, IERR)
-
-         IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(19, IT1, IT2)
-
-         ENDDO
-      ENDIF
-      IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(16, IT1, IT2)
-   ENDDO
-
-   CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
-
-   IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(21, IT1, IT2)
-
-   CALL POSTPROCESS()
-
-   IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(22, IT1, IT2)
-
-ENDIF !MODE .NE. 2
-
-CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
-
-CALL SHUTDOWN()
-
-CONTAINS
+! *****************************************************************************
+END SUBROUTINE RECEIVE_CASE_RESULTS
+! *****************************************************************************
 
 ! *****************************************************************************
 SUBROUTINE DUMP_HEADFIRE_RASTER(DOIT, RASTER, PREFIX)
