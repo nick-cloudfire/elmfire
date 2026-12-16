@@ -832,7 +832,7 @@ DO
 
       if (FEEDBACK_LEVEL .GE. 1 .and. NPROC .eq. 1) THEN
          write(*,'(A)', advance='no') char(13)   ! carriage return
-         write(*,'(A,I0,A,F0.1,A,F0.1,A,I7,A,I0,A,I0,A,F0.1,A,F0.1)', advance='no') '[',ICASE,'] Current Timestep: ', T - (IWX_BAND - 1)*DT_METEOROLOGY, ' of ', SIMULATION_TSTOP, ', tracked nodes: ', LIST_TAGGED%NUM_NODES, ". Weather bands ", BAND_L, " to ", BAND_H!, " | Actual timings: ", T, " of ", TSTOP
+         write(*,'(A,I0,A,F0.1,A,F0.1,A,I7,A,F0.1,A,F0.1,A,F0.1)', advance='no') '[',ICASE,'] Current Timestep: ', T - (IWX_BAND - 1)*DT_METEOROLOGY, ' of ', SIMULATION_TSTOP, ', tracked nodes: ', LIST_TAGGED%NUM_NODES, ", burned acres: ", ACRES, "   "!, " | Actual timings: ", T, " of ", TSTOP
          call flush(6)
       END IF
       ITIMESTEP = ITIMESTEP + 1
@@ -1684,13 +1684,13 @@ DO
                   SUPP(IT_EA)%SDIBAR = 0
                ENDIF
                IF ( ABS(SUPP(IT_EA)%DADT) .LT. 1E-6 ) THEN
-                  SUPP(IT_EA)%DC_PER_DAY = 0.
-               ELSE IF (USE_SDI_LOG_FUNCTION) THEN
+                  SUPP(IT_EA)%DADT = 1.E-6 ! Used to be SUPP(IT_EA)%DC_PER_DAY = 0 but then a slow fire that didnt add any burning cells between DT_EXTENDED_ATTACK would have 0 containment increase
+               ENDIF
+               IF (USE_SDI_LOG_FUNCTION) THEN
                   SUPP(IT_EA)%DC_PER_DAY = 0.01 * DIURNAL_ADJUSTMENT_FACTOR * MAX_CONTAINMENT_PER_DAY * (1. - LOG10(SUPP(IT_EA)%DADT) / LOG10(AREA_NO_CONTAINMENT_CHANGE) )
                ELSE
                   SUPP(IT_EA)%DC_PER_DAY = 0.01 * DIURNAL_ADJUSTMENT_FACTOR * MAX_CONTAINMENT_PER_DAY * (1. - SUPP(IT_EA)%DADT        / AREA_NO_CONTAINMENT_CHANGE       )
                ENDIF
-               ! ENDIF
                IF (SUPP(IT_EA)%DC_PER_DAY .GT. 0.) THEN
                   SUPP(IT_EA)%DC_PER_DAY = SUPP(IT_EA)%DC_PER_DAY * EXP(-B_SDI * SUPP(IT_EA)%SDIBAR)
                ELSE

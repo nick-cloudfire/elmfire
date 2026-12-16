@@ -330,7 +330,7 @@ if (ENABLE_SPOTTING) then
 ENDIF
 
 if (MODE .ne. 2) then
-   if (any(PHI0%R4 .gt. 0)) then
+   if (any(PHI0%R4 .lt. 0)) then
       WRITE(*,*) "Using input Phi grid as ignition source"
    else if (.not. CSV_FIXED_IGNITION_LOCATIONS .and. .not. RANDOM_IGNITIONS .and. count(T_LINE_IGN .ne. -1.0) .eq. 0 .and. count(T_IGN .ne. -1.0) .eq. 0) then
       WRITE(*,*) "[ERROR] No ignition point/time specified."

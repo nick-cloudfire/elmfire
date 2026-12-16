@@ -728,6 +728,11 @@ TYPE NODE
    REAL :: T_LOCAL_IGNITION         = -1.
    LOGICAL :: FULL_DEV_IGNITION     = .FALSE.
    LOGICAL :: LOCAL_IGNITION        = .FALSE.
+   ! EULERIAN accumulation only: EMBER_FLUX holds an expected (fractional) ember
+   ! count, so whether any ember has actually landed is sampled as a Poisson
+   ! process. EMBERS_SAMPLED is the expected count already tested for arrival.
+   REAL :: EMBERS_SAMPLED           = 0.
+   LOGICAL :: EMBER_PRESENT         = .FALSE.
 #endif
 
 END TYPE NODE

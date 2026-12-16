@@ -964,6 +964,11 @@ def fmt(v, nd=3):
         return str(v)
 
 
+def value_decimals(r):
+    """Decimals for target/measured: whole seconds need none."""
+    return 0 if r.get("units") == "s" else 3
+
+
 def write_reports(rows, run_dir):
     df = pd.DataFrame(rows)
     csv_path = os.path.join(run_dir, "verification_summary.csv")
@@ -981,8 +986,9 @@ def write_reports(rows, run_dir):
         fh.write("|------|--------|-------:|--------:|------:|:------:|-------|\n")
         for r in rows:
             res = "n/a" if r["match"] is None else ("PASS" if r["match"] else "FAIL")
-            fh.write(f"| {r['case']} | {r['metric']} | {fmt(r['target'])} | "
-                     f"{fmt(r['measured'])} | {fmt(r['pct_error'], 1)} | {res} | "
+            nd = value_decimals(r)
+            fh.write(f"| {r['case']} | {r['metric']} | {fmt(r['target'], nd)} | "
+                     f"{fmt(r['measured'], nd)} | {fmt(r['pct_error'], 1)} | {res} | "
                      f"{r['units']} |\n")
         fh.write("\n## Notes per case\n\n")
         for case in CASES:
@@ -993,13 +999,25 @@ def write_reports(rows, run_dir):
 
 
 def print_console(rows):
-    hdr = f"{'Case':<20}{'Metric':<28}{'Target':>10}{'ELMFIRE':>10}{'%err':>8}  Result"
-    print("\n" + hdr)
-    print("-" * len(hdr))
+    table = []
     for r in rows:
         res = "n/a" if r["match"] is None else ("PASS" if r["match"] else "FAIL")
-        print(f"{r['case']:<20}{r['metric']:<28}{fmt(r['target']):>10}"
-              f"{fmt(r['measured']):>10}{fmt(r['pct_error'], 1):>8}  {res}")
+        nd = value_decimals(r)
+        table.append((str(r["case"]), str(r["metric"]), fmt(r["target"], nd),
+                      fmt(r["measured"], nd), fmt(r["pct_error"], 1), res))
+    headers = ("Case", "Metric", "Target", "ELMFIRE", "%err", "Result")
+    widths = [max(len(h), *(len(t[i]) for t in table)) if table else len(h)
+              for i, h in enumerate(headers)]
+    align = ("<", "<", ">", ">", ">", "<")
+
+    def line(cells):
+        return "  ".join(f"{c:{a}{w}}" for c, a, w in zip(cells, align, widths)).rstrip()
+
+    hdr = line(headers)
+    print("\n" + hdr)
+    print("-" * len(hdr))
+    for t in table:
+        print(line(t))
 
 
 # ---------------------------------------------------------------------------

@@ -282,6 +282,7 @@ REAL, DIMENSION(3) :: X, X0, UWIND, OFFSET
 REAL, POINTER, DIMENSION(:,:), SAVE :: WS20_LO, WS20_HI, WD20_LO, WD20_HI
 INTEGER :: IEMBER, IX, IY, IXLAST, IYLAST, ICOL, IROW, ICOUNT, K_MAX, ITLO_METEOROLOGY, ITHI_METEOROLOGY, IFBFM, IBLDGFM
 REAL, PARAMETER :: SQRT_2 = 1.4142135623731
+LOGICAL, SAVE :: WARNED_TRACKER_FULL = .FALSE.
 
 X0   (:) = X0_ELM(:)               ! Initial position vector
 TSTOP    = TSTOP_ELM               ! Stop time 
@@ -367,7 +368,13 @@ DO IEMBER = 1, NUM_EMBERS
    DT =  CELLSIZE_ELM / MAX(WS20, 0.01) 
 
    IF(NUM_TRACKED_EMBERS + 1 .GT. EMBER_TRACKER_SIZE) THEN
-      WRITE(*,*) 'WARNING: Too many embers being tracked, increase EMBER_TRACKER_SIZE to avoid this. Current number of tracked embers: ', NUM_TRACKED_EMBERS
+      ! Warn once per process: this fires for every dropped ember, which at
+      ! high generation rates meant millions of log lines.
+      IF (.NOT. WARNED_TRACKER_FULL) THEN
+         WRITE(*,*) 'WARNING: Too many embers being tracked, increase EMBER_TRACKER_SIZE or EMBER_SAMPLING_FACTOR. ', &
+                    'Further embers are being dropped. Current number of tracked embers: ', NUM_TRACKED_EMBERS
+         WARNED_TRACKER_FULL = .TRUE.
+      ENDIF
       CYCLE
    ENDIF
    NUM_TRACKED_EMBERS = MIN (NUM_TRACKED_EMBERS + 1, EMBER_TRACKER_SIZE)
@@ -854,21 +861,19 @@ USE ELMFIRE_VARS
 REAL(8), INTENT(IN) :: T_ELMFIRE
 
 INTEGER :: I, NUM_UNUSED_EMBERS
-TYPE(SPOTTING_TRACKER), ALLOCATABLE, DIMENSION(:) :: SPOTTING_STATS_TEMP
 
-ALLOCATE(SPOTTING_STATS_TEMP(SIZE(SPOTTING_STATS)))
-SPOTTING_STATS_TEMP = SPOTTING_STATS
-
+! Compact the live entries in place, preserving order. SPOTTING_STATS is sized to
+! EMBER_TRACKER_SIZE (~880 MB); the former full-array temporary copy cost two
+! whole-array copies plus a fresh allocation every time step, independent of how
+! many embers were actually in flight.
 NUM_UNUSED_EMBERS=0
-
 DO I=1,NUM_TRACKED_EMBERS
    IF (SPOTTING_STATS(I)%TIGN .GE. T_ELMFIRE) THEN
       NUM_UNUSED_EMBERS=NUM_UNUSED_EMBERS+1
-      SPOTTING_STATS_TEMP(NUM_UNUSED_EMBERS) = SPOTTING_STATS(I)
+      IF (NUM_UNUSED_EMBERS .NE. I) SPOTTING_STATS(NUM_UNUSED_EMBERS) = SPOTTING_STATS(I)
    ENDIF
 ENDDO
 NUM_TRACKED_EMBERS =  NUM_UNUSED_EMBERS
-SPOTTING_STATS = SPOTTING_STATS_TEMP
 ! *****************************************************************************
 END SUBROUTINE CLEAR_USED_EMBER
 ! *****************************************************************************
@@ -885,9 +890,10 @@ REAL, INTENT(IN) :: DT_ELMFIRE, UWIND
 REAL(8), intent(in) :: T_ELMFIRE
 
 REAL :: NUM_ACCUMULATED_EMBERS_PUA, V_AIR, P_IGN, TAU_IGN, T_DEVELOP, &
-        COEF_WIND, PSI, M_EMBER, IGNITION_CRITERION, P_N, R0, HFT, F, HARDENING_FACTOR
+        COEF_WIND, PSI, M_EMBER, IGNITION_CRITERION, P_N, R0, HFT, F, HARDENING_FACTOR, DN_EMBERS
 INTEGER :: IFBFM, IBLDGFM, IX, IY
 INTEGER, PARAMETER :: NO_DATA = -9999
+LOGICAL :: P_IGN_PER_CELL
 
 ! Lines added to utilize the tabulated ignition probability proposed by UCB
 IX = C%IX
@@ -963,7 +969,29 @@ IF (.NOT. C%LOCAL_IGNITION) THEN
       ENDIF
       ! End of De Beer's model
 
-   ENDIF 
+   ENDIF
+
+   ! SIMPLE, and PHYSICAL with DIFF_WILDLAND_IGNITION on vegetation, give a cell the
+   ! same ignition probability whether one ember or thousands have landed. Under
+   ! EULERIAN accumulation EMBER_FLUX is an expected count spread continuously along
+   ! each source's mean trajectory, so every cell out to the P_EPS distance holds a
+   ! nonzero (often << 1) value. Gating on EMBER_FLUX > 0 therefore ignited the whole
+   ! downwind swath regardless of ember generation rate. Sample whether at least one
+   ! ember has actually arrived (Poisson, mean = new expected embers since the last
+   ! check) so the Eulerian result matches the Lagrangian ensemble.
+   P_IGN_PER_CELL = TRIM(IGNITION_MODEL) .EQ. 'SIMPLE' .OR. &
+                    (TRIM(IGNITION_MODEL) .EQ. 'PHYSICAL' .AND. DIFF_WILDLAND_IGNITION .AND. IFBFM .NE. 91)
+   IF (P_IGN_PER_CELL .AND. TRIM(ACCUMULATION_MODEL) .EQ. 'EULERIAN') THEN
+      IF (.NOT. C%EMBER_PRESENT) THEN
+         DN_EMBERS = MAX(EMBER_FLUX%R4(IX,IY,1) - C%EMBERS_SAMPLED, 0.0)
+         C%EMBERS_SAMPLED = MAX(EMBER_FLUX%R4(IX,IY,1), C%EMBERS_SAMPLED)
+         IF (DN_EMBERS .GT. 0.0) THEN
+            CALL RANDOM_NUMBER(R0)
+            IF (R0 .LT. 1.0 - EXP(-DN_EMBERS)) C%EMBER_PRESENT = .TRUE.
+         ENDIF
+      ENDIF
+      IF (.NOT. C%EMBER_PRESENT) P_IGN = 0.0
+   ENDIF
 
    IF(NUM_ACCUMULATED_EMBERS_PUA .GT. 0) THEN
       P_N = 1.0-(1.0-P_IGN)**(DT_ELMFIRE/MAX(TAU_IGN, 1E-6)) ! Equivalent ignition probability at current time step
