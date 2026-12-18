@@ -56,6 +56,5 @@ T_IGN(1)      = 0.0
 /
 
 &MISCELLANEOUS
-PATH_TO_GDAL                   = 'auto'
 SCRATCH                        = './scratch'
 /

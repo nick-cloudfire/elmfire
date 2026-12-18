@@ -64,7 +64,7 @@
         "ember_ignition": "ember_ignition_0000001_0000300.tif"
       },
       "ember_ignition_cells": 64,
-      "mean_ros_mps": 1.0058969920563006,
+      "mean_ros_mps": 1.005896992056301,
       "rothermel_ros_mps": 0.5770151672363282,
       "fit_cells": 19
     }

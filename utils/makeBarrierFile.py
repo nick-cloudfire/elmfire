@@ -3,36 +3,69 @@
 Standalone barrier-file generator.
 
 Given a single GeoTIFF defining the area of interest (its grid, CRS and extent),
-rasterise road and waterway vectors as barrier widths (m) onto a matching grid.
+rasterise rivers, roads and waterways as barrier widths (m) onto a matching grid.
 
+Rivers
+------
+Rivers wider than ~30 m come from GRWL (Global River Widths from Landsat,
+Allen & Pavelsky 2018, https://doi.org/10.5281/zenodo.1297434), passed with
+``--grwl``: each ~30 m centreline segment carries its own measured wetted
+width.  OpenStreetMap waterways (below) are used only for rivers GRWL
+does not represent, so a GRWL river is never baked in twice:
+
+1. the parts of every OSM water line inside the GRWL channel (half width +
+   ``--grwl-tol``) are cut away;
+2. what is left of a river / canal (or backup river) is dropped where it never
+   strays more than ``--grwl-dedup-dist`` from that channel: the same river,
+   digitised more coarsely in OSM (straight chords across meanders).
+   Tributaries leave the channel and are kept whole.
+
+Without ``--grwl`` every river gets its nominal OSM class width.
+
+Roads and other waterways
+-------------------------
 Two data sources are supported (``--source``):
 
 * ``osm``   – fetch roads and waterways on demand from the OpenStreetMap
               Overpass API.  Works anywhere on Earth with no local data; this
               is the default.
-* ``local`` – clip from local national datasets (the original behaviour).  Uses
-              a primary waterway dataset plus a backup river dataset where the
-              primary has no coverage.  Suited to offline / HPC runs.
+* ``local`` – clip from local national datasets.  Uses a primary waterway
+              dataset plus a backup river dataset where the primary has no
+              coverage.  Suited to offline / HPC runs.
 
-Unlike pipeline/getBarrierFile.py, this script is not tied to the validation
-pipeline's per-case folder layout: point it at any raster and it writes a
-barrier.tif aligned to that raster.
+Each road / waterway class has a nominal width.
+
+Unlike the validation pipeline's getBarrierFile.py, this script is not tied to
+the per-case folder layout: point it at any raster and it writes a barrier.tif
+aligned to that raster.
 
 Output
 ------
 A float32 GeoTIFF on the template grid; pixel value = effective barrier width
-in metres (0 where no barrier feature is present).
+in metres (0 where no barrier feature is present); where features overlap the
+widest wins.
+
+Every feature is burned in two passes: its width footprint (line buffered by
+width/2) in the cells whose centre it covers, so it takes up about its real
+width rather than every cell it grazes; and its line in every cell the line
+passes through (disable with ``--no-all-touched``), so a barrier narrower than
+a cell, or crossing the grid diagonally, stays an unbroken chain of cells.
 
 Usage
 -----
-    # global, API-driven (default)
-    python makeBarrierFile.py AREA.tif [-o barrier.tif]
+    # global, API-driven roads/waterways (default) + GRWL rivers
+    python makeBarrierFile.py AREA.tif --grwl grwl.gpkg [-o barrier.tif]
 
     # local national datasets
-    python makeBarrierFile.py AREA.tif --source local \
+    python makeBarrierFile.py AREA.tif --source local --grwl grwl.gpkg \
         [--roads roads.gpkg] [--roads-layer lines] \
         [--water water.gpkg] [--water-layer lines] \
         [--backup-water rivers.gpkg]
+
+``--grwl`` is the merged GeoPackage built by the validation pipeline's
+tools/mergeGRWL.py (or any one merged vector file), or the unzipped
+GRWL_vector_V01.01 directory of per-tile shapefiles (only the tiles touching
+the area are opened).
 
 Data-source and width defaults are read from pipelineConfig.py when it is
 importable (i.e. when run from the repo); otherwise pass them explicitly.
@@ -41,16 +74,19 @@ importable (i.e. when run from the repo); otherwise pass them explicitly.
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import rasterio
+import shapely
 from rasterio.features import rasterize
 from rasterio.warp import transform_bounds
 
@@ -68,6 +104,11 @@ def _load_config_defaults() -> dict:
         "water_gpkg": None,
         "water_layer": "lines",
         "backup_water_gpkg": None,
+        "grwl_path": None,
+        "grwl_lake_flags": (0, 2, 3),
+        "grwl_match_tol_m": 30.0,
+        "grwl_dedup_dist_m": 500.0,
+        "grwl_dedup_classes": ("river", "canal"),
         "road_class_field": "highway",
         "water_class_field": "waterway",
         "all_touched": True,
@@ -105,6 +146,11 @@ def _load_config_defaults() -> dict:
     g("WATER_GPKG", "water_gpkg")
     g("WATER_LAYER", "water_layer")
     g("BACKUP_WATER_GPKG", "backup_water_gpkg")
+    g("GRWL_PATH", "grwl_path")
+    g("GRWL_LAKE_FLAGS", "grwl_lake_flags")
+    g("BARRIER_GRWL_MATCH_TOL_M", "grwl_match_tol_m")
+    g("BARRIER_GRWL_DEDUP_DIST_M", "grwl_dedup_dist_m")
+    g("BARRIER_GRWL_DEDUP_CLASSES", "grwl_dedup_classes")
     g("ROAD_CLASS_FIELD", "road_class_field")
     g("WATER_CLASS_FIELD", "water_class_field")
     g("ALL_TOUCHED", "all_touched")
@@ -177,7 +223,7 @@ def _read_and_clip(
     The default barrier sources are nationwide datasets (the OSM roads gpkg is
     ~20 GB), so reading the whole file is not viable.  When ogr2ogr is
     available we clip to the template extent first; otherwise we fall back to a
-    full read + .cx slice (fine for small, pre-clipped inputs).
+    full read.
     """
     if tmp_dir is not None and _ogr2ogr_exists():
         safe = "".join(c if c.isalnum() else "_" for c in Path(path).stem)
@@ -190,8 +236,15 @@ def _read_and_clip(
         gdf = gpd.read_file(path, layer=layer) if layer else gpd.read_file(path)
     if gdf.empty:
         return gdf
-    gdf = gdf.to_crs(crs)
-    return gdf.cx[bounds.left:bounds.right, bounds.bottom:bounds.top]
+    return _clip_to_bounds(gdf.to_crs(crs), bounds)
+
+
+def _clip_to_bounds(gdf: gpd.GeoDataFrame, bounds) -> gpd.GeoDataFrame:
+    """Cut features to the template extent (whole ways can run far outside it)."""
+    if gdf.empty:
+        return gdf
+    gdf = gdf.clip(shapely.box(bounds.left, bounds.bottom, bounds.right, bounds.top))
+    return gdf[gdf.geometry.notnull() & ~gdf.geometry.is_empty]
 
 
 # ---------------------------------------------------------------------------
@@ -208,9 +261,10 @@ def _fetch_osm_overpass(
 ) -> Tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
     """Fetch highway + waterway ways from Overpass for the template extent.
 
-    Returns ``(roads, water)`` GeoDataFrames in the template CRS.  The class tag
-    is stored under *road_class_field* / *water_class_field* so the downstream
-    dissolve/buffer logic is identical to the local path.
+    Returns ``(roads, water)`` GeoDataFrames in the template CRS, cut to the
+    template extent.  The class tag is stored under *road_class_field* /
+    *water_class_field* so the downstream buffer logic is identical to the
+    local path.
     """
     import requests  # local import: only needed for the OSM source
     from shapely.geometry import LineString
@@ -259,7 +313,7 @@ def _fetch_osm_overpass(
         gdf = gpd.GeoDataFrame(
             {field: classes, "geometry": geoms}, geometry="geometry", crs="EPSG:4326",
         )
-        return gdf.to_crs(crs)
+        return _clip_to_bounds(gdf.to_crs(crs), bounds)
 
     roads = _to_template_crs(road_geoms, road_cls, road_class_field)
     water = _to_template_crs(water_geoms, water_cls, water_class_field)
@@ -268,80 +322,140 @@ def _fetch_osm_overpass(
 
 
 # ---------------------------------------------------------------------------
-# Geometry helpers
+# GRWL (Global River Widths from Landsat)
 # ---------------------------------------------------------------------------
 
-def _dissolve_buffer_by_class(
+def _grwl_tiles(west: float, south: float, east: float, north: float) -> List[str]:
+    """GRWL tile names (4 deg lat x 6 deg lon, e.g. NK10 = 40-44N, 126-120W) covering a lon/lat box."""
+    names = []
+    for lat0 in range(math.floor(south / 4) * 4, math.ceil(north / 4) * 4, 4):
+        hemi, band = ("N", lat0 // 4) if lat0 >= 0 else ("S", -lat0 // 4 - 1)
+        for zone in range(int((west + 180) // 6) + 1, int((east + 180) // 6) + 2):
+            names.append(f"{hemi}{chr(ord('A') + band)}{min(max(zone, 1), 60):02d}")
+    return sorted(set(names))
+
+
+def _check_grwl_path(path: Path) -> None:
+    """Fail loudly on a GRWL path that can't be right (a folder without tiles
+    would otherwise just read as "no rivers anywhere")."""
+    if not path.exists():
+        raise FileNotFoundError(f"GRWL data not found: {path}")
+    if path.is_dir() and not any(path.glob("[NS][A-Z][0-9][0-9].shp")):
+        gpkgs = sorted(path.glob("*grwl*.gpkg"))
+        hint = f"; did you mean {gpkgs[0]}?" if gpkgs else (
+            "; pass the merged grwl.gpkg or the unzipped GRWL_vector_V01.01 tile folder")
+        raise FileNotFoundError(f"{path} is a folder with no GRWL tile shapefiles (NK10.shp, ...){hint}")
+
+
+def _read_grwl(
+    grwl_path: Path,
+    crs,
+    bounds,
+    margin_m: float,
+    lake_flags: Sequence[int],
+) -> gpd.GeoDataFrame:
+    """GRWL centreline segments around the template (+ margin): columns width_m + geometry."""
+    wide = (bounds.left - margin_m, bounds.bottom - margin_m,
+            bounds.right + margin_m, bounds.top + margin_m)
+    bbox = transform_bounds(crs, "EPSG:4326", *wide, densify_pts=21)
+    if grwl_path.is_dir():
+        files = [grwl_path / f"{t}.shp" for t in _grwl_tiles(*bbox)]
+    else:
+        files = [grwl_path]
+    parts = [gpd.read_file(f, bbox=bbox) for f in files if f.exists()]  # missing tile = no rivers there
+    parts = [p for p in parts if not p.empty]
+    if not parts:
+        return gpd.GeoDataFrame({"width_m": []}, geometry=[], crs=crs)
+    gdf = pd.concat(parts, ignore_index=True)
+    cols = {c.lower(): c for c in gdf.columns}  # readme says lakeflag, the files say lakeFlag
+    keep = (gdf[cols["lakeflag"]].round().astype(int).isin(list(lake_flags))
+            & (gdf[cols["width_m"]] > 0))
+    gdf = gdf.loc[keep, [cols["width_m"], "geometry"]].rename(columns={cols["width_m"]: "width_m"})
+    return gdf.to_crs(crs)
+
+
+def _grwl_buffers(grwl: gpd.GeoDataFrame, extra_m: float = 0.0) -> np.ndarray:
+    """Each GRWL segment buffered by half its measured width (+ extra_m)."""
+    return shapely.buffer(grwl.geometry.values, grwl["width_m"].to_numpy(float) / 2.0 + extra_m)
+
+
+def _grwl_lines(grwl: gpd.GeoDataFrame) -> Tuple[np.ndarray, np.ndarray]:
+    """(segments, measured widths) for _burn."""
+    return grwl.geometry.values, grwl["width_m"].to_numpy(float)
+
+
+def _drop_grwl_rivers(gdf: gpd.GeoDataFrame, channel, near, dedup) -> gpd.GeoDataFrame:
+    """Remove the OSM / backup water GRWL already represents.
+
+    channel: GRWL wetted channel + match tolerance; parts inside it are cut away.
+    near:    channel + dedup distance; a remaining piece of a row where *dedup*
+             is True that lies entirely inside it is the same river digitised
+             differently and is dropped.
+    """
+    if gdf is None or gdf.empty or channel is None:
+        return gdf
+    geoms = gdf.geometry.values
+    dedup = np.asarray(dedup, dtype=bool)
+    touched = shapely.intersects(geoms, channel) | (dedup & shapely.intersects(geoms, near))
+    if not touched.any():
+        return gdf
+    out = gdf.copy()
+    out.loc[touched, out.geometry.name] = shapely.difference(geoms[touched], channel)
+    out["_dedup"] = dedup
+    out = out.explode(index_parts=False)
+    out = out[~out.geometry.is_empty]
+    same_river = out["_dedup"].to_numpy() & shapely.within(out.geometry.values, near)
+    return out.loc[~same_river].drop(columns="_dedup")
+
+
+# ---------------------------------------------------------------------------
+# Widths and rasterisation
+# ---------------------------------------------------------------------------
+
+_NONE = (np.empty(0, dtype=object), np.empty(0))
+
+
+def _fixed_width(gdf: gpd.GeoDataFrame, width_m: float) -> Tuple[np.ndarray, np.ndarray]:
+    """(lines, widths) giving every feature of gdf the same width."""
+    if gdf is None or gdf.empty or width_m <= 0:
+        return _NONE
+    return gdf.geometry.values, np.full(len(gdf), float(width_m))
+
+
+def _width_by_class(
     gdf: gpd.GeoDataFrame,
     class_field: str,
     width_map: Dict[str, float],
-) -> List[Tuple[dict, float]]:
-    """Dissolve lines by class and buffer by half-width; return rasterize shapes."""
-    shapes: List[Tuple[dict, float]] = []
-    if gdf.empty or class_field not in gdf.columns:
-        return shapes
-
-    gdf = gdf[[class_field, "geometry"]].copy()
-    gdf = gdf[gdf.geometry.notnull() & ~gdf.geometry.is_empty]
-    if gdf.empty:
-        return shapes
-
-    gdf[class_field] = gdf[class_field].astype(str)
-    gdf = gdf[gdf[class_field].isin(width_map)]
-    if gdf.empty:
-        return shapes
-
-    for cls, w in width_map.items():
-        sub = gdf[gdf[class_field] == cls]
-        if sub.empty:
-            continue
-        try:
-            union = sub.geometry.union_all()
-        except Exception:
-            union = sub.unary_union
-        if union is None or union.is_empty:
-            continue
-        half = float(w) / 2.0
-        if half <= 0:
-            continue
-        try:
-            buf = union.buffer(half)
-        except Exception:
-            continue
-        if buf is None or buf.is_empty:
-            continue
-        shapes.append((buf.__geo_interface__, float(w)))
-
-    return shapes
+) -> Tuple[np.ndarray, np.ndarray]:
+    """(lines, widths) for the features of a class listed in width_map; others are ignored."""
+    if gdf is None or gdf.empty or class_field not in gdf.columns:
+        return _NONE
+    w = gdf[class_field].astype(str).map(width_map).to_numpy(float)  # NaN for unlisted classes
+    keep = ~np.isnan(w)
+    return gdf.geometry.values[keep], w[keep]
 
 
-def _buffer_fixed_width(
-    gdf: gpd.GeoDataFrame,
-    width_m: float,
-) -> List[Tuple[dict, float]]:
-    """Buffer all geometries by half of *width_m*; return rasterize shapes."""
-    if gdf is None or gdf.empty:
-        return []
-    gdf = gdf[["geometry"]].copy()
-    gdf = gdf[gdf.geometry.notnull() & ~gdf.geometry.is_empty]
-    if gdf.empty:
-        return []
-    half = float(width_m) / 2.0
-    if half <= 0:
-        return []
-    try:
-        union = gdf.geometry.union_all()
-    except Exception:
-        union = gdf.unary_union
-    if union is None or union.is_empty:
-        return []
-    try:
-        buf = union.buffer(half)
-    except Exception:
-        return []
-    if buf is None or buf.is_empty:
-        return []
-    return [(buf.__geo_interface__, float(width_m))]
+def _burn(layers, shape, transform, dtype: str, all_touched: bool) -> np.ndarray:
+    """Barrier-width raster from [(lines, widths), ...]; the widest feature wins a cell.
+
+    1. footprint (line buffered by width/2): cells whose centre it covers, so a
+       43 m river on a 30 m grid takes ~43 m, not the ~85 m of every cell it touches;
+    2. the line itself: every cell it passes through (all_touched), so barriers
+       narrower than a cell, or running diagonally, have no gaps fire can slip through.
+    """
+    arr = np.zeros(shape, dtype=dtype)
+    geoms = np.concatenate([np.asarray(g, dtype=object) for g, _ in layers])
+    widths = np.concatenate([np.asarray(w, dtype=float) for _, w in layers])
+    keep = ~shapely.is_missing(geoms) & ~shapely.is_empty(geoms) & (widths > 0)
+    if not keep.any():
+        return arr
+    order = np.argsort(widths[keep], kind="stable")  # rasterize: later overwrites -> widest wins
+    geoms, widths = geoms[keep][order], widths[keep][order]
+    for shapes, touched in ((zip(shapely.buffer(geoms, widths / 2.0), widths), False),
+                            (zip(geoms, widths), all_touched)):
+        np.maximum(arr, rasterize(shapes, out_shape=shape, transform=transform, fill=0,
+                                  dtype=dtype, all_touched=touched), out=arr)
+    return arr
 
 
 def _backup_rivers_not_in_primary(
@@ -349,26 +463,11 @@ def _backup_rivers_not_in_primary(
     backup: gpd.GeoDataFrame,
     tol_m: float,
 ) -> gpd.GeoDataFrame:
-    """Return backup features that do not intersect primary features."""
-    if backup is None or backup.empty:
+    """Return backup features with no primary feature within tol_m."""
+    if backup is None or backup.empty or primary is None or primary.empty:
         return backup
-    backup = backup[backup.geometry.notnull() & ~backup.geometry.is_empty].copy()
-    if backup.empty:
-        return backup
-    if primary is None or primary.empty:
-        return backup
-    primary = primary[primary.geometry.notnull() & ~primary.geometry.is_empty].copy()
-    if primary.empty:
-        return backup
-    try:
-        prim_union = primary.geometry.union_all()
-    except Exception:
-        prim_union = primary.unary_union
-    if prim_union is None or prim_union.is_empty:
-        return backup
-    if tol_m > 0:
-        prim_union = prim_union.buffer(float(tol_m))
-    return backup.loc[~backup.geometry.intersects(prim_union)].copy()
+    near_primary, _ = primary.sindex.query(backup.geometry, predicate="dwithin", distance=float(tol_m))
+    return backup[~np.isin(np.arange(len(backup)), near_primary)].copy()
 
 
 # ---------------------------------------------------------------------------
@@ -385,6 +484,11 @@ def make_barrier_file(
     water_gpkg: Optional[str] = None,
     water_layer: Optional[str] = None,
     backup_water_gpkg: Optional[str] = None,
+    grwl_path: Optional[str] = None,
+    grwl_lake_flags: Sequence[int] = (0, 2, 3),
+    grwl_match_tol_m: float = 30.0,
+    grwl_dedup_dist_m: float = 500.0,
+    grwl_dedup_classes: Sequence[str] = ("river", "canal"),
     overpass_url: str = "https://overpass-api.de/api/interpreter",
     overpass_timeout: int = 180,
     road_class_field: str = "highway",
@@ -402,6 +506,9 @@ def make_barrier_file(
     water_widths_m = water_widths_m or {}
     if source == "local" and not roads_gpkg and not water_gpkg:
         raise RuntimeError("source=local requires at least one of --roads / --water.")
+    grwl_dir = Path(grwl_path).expanduser() if grwl_path else None
+    if grwl_dir is not None:
+        _check_grwl_path(grwl_dir)   # before any (slow) download
 
     if output_tif.exists() and not overwrite:
         print(f"  Skipped — {output_tif} already exists (use --overwrite to replace).")
@@ -425,7 +532,6 @@ def make_barrier_file(
     roads = gpd.GeoDataFrame(geometry=[], crs=crs)
     water = gpd.GeoDataFrame(geometry=[], crs=crs)
     backup = gpd.GeoDataFrame(geometry=[], crs=crs)
-    has_backup = False
 
     if source == "osm":
         roads, water = _fetch_osm_overpass(
@@ -451,27 +557,36 @@ def make_barrier_file(
                 )
             if has_backup:
                 backup = _read_and_clip(str(backup_path), None, crs, bounds, tmp_dir)
+        backup = _backup_rivers_not_in_primary(water, backup, backup_match_tol_m)
     else:
         raise ValueError(f"Unknown source {source!r} (expected 'osm' or 'local').")
 
-    road_shapes = _dissolve_buffer_by_class(roads, road_class_field, road_widths_m)
-    water_shapes = _dissolve_buffer_by_class(water, water_class_field, water_widths_m)
+    # GRWL rivers at their measured width; OSM / backup water only where GRWL
+    # does not represent the river.  Rivers just outside the area still decide
+    # what inside it is a GRWL river, hence the margin.
+    grwl = gpd.GeoDataFrame({"width_m": []}, geometry=[], crs=crs)
+    if grwl_dir is not None:
+        grwl = _read_grwl(grwl_dir, crs, bounds, grwl_dedup_dist_m + 1000.0, grwl_lake_flags)
+        n_water, n_backup = len(water), len(backup)
+        if not grwl.empty:
+            channel = shapely.union_all(_grwl_buffers(grwl, grwl_match_tol_m))
+            near = shapely.union_all(_grwl_buffers(grwl, grwl_match_tol_m + grwl_dedup_dist_m))
+            shapely.prepare(channel)
+            shapely.prepare(near)
+            if not water.empty and water_class_field in water.columns:
+                dedup = water[water_class_field].astype(str).isin(list(grwl_dedup_classes)).to_numpy()
+                water = _drop_grwl_rivers(water, channel, near, dedup)
+            backup = _drop_grwl_rivers(backup, channel, near, np.ones(len(backup), dtype=bool))
+        print(f"  GRWL: {len(grwl)} river segments; OSM water {n_water}->{len(water)}, "
+              f"backup {n_backup}->{len(backup)} pieces after de-duplication.")
+    else:
+        print("  WARNING: no --grwl given; rivers use nominal OSM class widths only.")
 
-    def _rasterize(shapes):
-        if not shapes:
-            return np.zeros(shape, dtype=dtype)
-        return rasterize(
-            shapes=shapes, out_shape=shape, transform=transform,
-            fill=0, dtype=dtype, all_touched=all_touched,
-        )
-
-    arr = np.maximum(_rasterize(road_shapes), _rasterize(water_shapes))
-
-    if has_backup:
-        missing_backup = _backup_rivers_not_in_primary(water, backup, backup_match_tol_m)
-        backup_shapes = _buffer_fixed_width(missing_backup, backup_width_m)
-        if backup_shapes:
-            arr = np.maximum(arr, _rasterize(backup_shapes))
+    arr = _burn([_grwl_lines(grwl),
+                 _width_by_class(roads, road_class_field, road_widths_m),
+                 _width_by_class(water, water_class_field, water_widths_m),
+                 _fixed_width(backup, backup_width_m)],
+                shape, transform, dtype, all_touched)
 
     output_tif.parent.mkdir(parents=True, exist_ok=True)
     meta.update(count=1, dtype=dtype, nodata=nodata, compress="deflate", tiled=True)
@@ -499,8 +614,26 @@ def _parse_args(argv=None) -> argparse.Namespace:
                    help="Output barrier GeoTIFF (default: barrier.tif next to template).")
 
     p.add_argument("--source", choices=("osm", "local"), default="osm",
-                   help="Vector source: 'osm' = global Overpass API; "
+                   help="Road / waterway source: 'osm' = global Overpass API; "
                         "'local' = clip from local national datasets.")
+
+    grwl = p.add_argument_group("GRWL rivers (measured widths)")
+    grwl.add_argument("--grwl", default=d["grwl_path"],
+                      help="Merged GRWL GeoPackage (or other single vector file), or the "
+                           "GRWL_vector_V01.01 directory of tile shapefiles.  Without it "
+                           "rivers get nominal OSM widths.")
+    grwl.add_argument("--grwl-lake-flags", type=int, nargs="+", default=list(d["grwl_lake_flags"]),
+                      help="GRWL lakeFlag values kept: 0 river, 1 lake/reservoir, 2 tidal river, "
+                           "3 canal.  Lakes are left out by default: their width is the lake's, "
+                           "which buffered around the centreline spills onto the shore.")
+    grwl.add_argument("--grwl-tol", type=float, default=d["grwl_match_tol_m"],
+                      help="OSM water within GRWL half width + this (m) is cut away.")
+    grwl.add_argument("--grwl-dedup-dist", type=float, default=d["grwl_dedup_dist_m"],
+                      help="A remaining OSM river/canal piece never farther than this (m) from "
+                           "the GRWL channel is the same river digitised differently: dropped.")
+    grwl.add_argument("--grwl-dedup-classes", nargs="+", default=list(d["grwl_dedup_classes"]),
+                      help="OSM waterway classes the distance rule applies to "
+                           "(backup rivers always); other classes are only cut.")
 
     osm = p.add_argument_group("osm source")
     osm.add_argument("--overpass-url", default=d["overpass_url"],
@@ -514,7 +647,7 @@ def _parse_args(argv=None) -> argparse.Namespace:
     loc.add_argument("--roads-layer", default=d["roads_layer"],
                      help="Layer name within the roads dataset.")
     loc.add_argument("--water", default=d["water_gpkg"],
-                     help="Primary waterway vector dataset.")
+                     help="Primary waterway vector dataset (OSM lines).")
     loc.add_argument("--water-layer", default=d["water_layer"],
                      help="Layer name within the water dataset.")
     loc.add_argument("--backup-water", default=d["backup_water_gpkg"],
@@ -530,7 +663,9 @@ def _parse_args(argv=None) -> argparse.Namespace:
                    help="Tolerance (m) for treating primary/backup features as overlapping.")
     p.add_argument("--no-all-touched", dest="all_touched", action="store_false",
                    default=d["all_touched"],
-                   help="Disable rasterio all_touched rasterisation.")
+                   help="Burn each barrier line only in cells along a thin (8-connected) "
+                        "path instead of every cell it passes through.  The width "
+                        "footprint always takes only the cells whose centre it covers.")
     p.add_argument("--dtype", default=d["dtype"], help="Output raster dtype.")
     p.add_argument("--nodata", type=float, default=d["nodata"], help="Output nodata value.")
     p.add_argument("--overwrite", action="store_true",
@@ -552,7 +687,7 @@ def main(argv=None) -> int:
 
     output = args.output or (template.parent / "barrier.tif")
 
-    print(f"Template: {template}  (source: {args.source})")
+    print(f"Template: {template}  (source: {args.source}, GRWL: {args.grwl or 'none'})")
     make_barrier_file(
         template, output,
         source=args.source,
@@ -561,6 +696,11 @@ def main(argv=None) -> int:
         water_gpkg=args.water,
         water_layer=args.water_layer,
         backup_water_gpkg=args.backup_water,
+        grwl_path=args.grwl,
+        grwl_lake_flags=args.grwl_lake_flags,
+        grwl_match_tol_m=args.grwl_tol,
+        grwl_dedup_dist_m=args.grwl_dedup_dist,
+        grwl_dedup_classes=args.grwl_dedup_classes,
         overpass_url=args.overpass_url,
         overpass_timeout=args.overpass_timeout,
         road_class_field=args.road_class_field,

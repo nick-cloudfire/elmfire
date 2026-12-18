@@ -62,7 +62,7 @@ LOGICAL :: IA_HAS_OCCURRED, LOPEN, NEWLY_BURNED, GO, CALL_SPOTTING, JUST_INTERPO
 LOGICAL, SAVE :: FIRSTCALL
 LOGICAL, DIMENSION(1:100) :: ALREADY_IGNITED
 
-real, allocatable, dimension(:,:) :: phi_previous   ! PHIP snapshot taken at T_PHI_SNAPSHOT (stall check)
+REAL, ALLOCATABLE, DIMENSION(:,:) :: phi_previous   ! PHIP snapshot taken at T_PHI_SNAPSHOT (stall check)
 REAL(8) :: T_PHI_SNAPSHOT                            ! simulated time of the snapshot; < 0 = not yet taken this case
 REAL(8), PARAMETER :: STALL_CHECK_WINDOW = 21600.0D0 ! s; a case stalls only if PHI is unchanged over this much simulated time
 
@@ -73,7 +73,7 @@ CHARACTER(16) :: TIMESTAMP
 CHARACTER(400) :: FN
 
 ! parameters for checking if all simulations are finished
-integer :: rank_finished , global_flag, local_complete, IT_COMPLETION
+INTEGER :: rank_finished , global_flag, local_complete, IT_COMPLETION
 
 TYPE(NODE), POINTER :: C => NULL(), DUMMY_NODE => NULL(), L_WUI_P => NULL()
 
@@ -141,7 +141,7 @@ DO
    !    WRITE(LOG_MSG,'(A,I0,A,F12.1)') '[',ICASE,'] IN LEVEL SET LOOP, T IS ',T
    !    WRITE(*,'(A)') TRIM(LOG_MSG)
    ! endif
-   DAY_OF_SIM = ceiling(((12 + mod(HOUR_OF_YEAR, 24) + IWX_BAND + floor((T- (IWX_BAND - 1) * DT_METEOROLOGY)/3600) - 1)/24.0))
+   DAY_OF_SIM = ceiling(((12 + mod(HOUR_OF_YEAR, 24) + IWX_BAND + floor((T- (IWX_BAND - 1) * DT_METEOROLOGY)/3600) - 1)/24.0)) ! Corrected for the wx band offset
    ! Every rank visits exactly one rendezvous per resident window. A completed
    ! rank waits here immediately, then participates in subsequent windows while
    ! peers still need them. rank_finished alone is insufficient: output and node
@@ -551,9 +551,9 @@ DO
       IT_EA=0
 
       IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(33, IT1, IT2)
-
+      
       IF (ENABLE_SPOTTING .AND. ASSOCIATED(EMBER_FLUX%R4)) EMBER_FLUX%R4(:,:,1) = 0.0
-
+      
       IF (USE_BARRIERS) BANDTHICKNESS = 1
       ! new suppression model
       FIRE_LINE_THICKNESS = MIN(REAL(BANDTHICKNESS), FIRE_LINE_THICKNESS)  
@@ -856,7 +856,7 @@ DO
 
       if (FEEDBACK_LEVEL .GE. 1 .and. NPROC .eq. 1) THEN
          write(*,'(A)', advance='no') char(13)   ! carriage return
-         write(*,'(A,I0,A,F0.1,A,F0.1,A,I7,A,I0,A,I0,A,F0.1,A,F0.1)', advance='no') '[',ICASE,'] Current Timestep: ', T - (IWX_BAND - 1)*DT_METEOROLOGY, ' of ', SIMULATION_TSTOP, ', tracked nodes: ', LIST_TAGGED%NUM_NODES, ". Weather bands ", BAND_L, " to ", BAND_H!, " | Actual timings: ", T, " of ", TSTOP
+         write(*,'(A,I0,A,F0.1,A,F0.1,A,I7,A,F0.1,A,F0.1,A,F0.1)', advance='no') '[',ICASE,'] Current Timestep: ', T - (IWX_BAND - 1)*DT_METEOROLOGY, ' of ', SIMULATION_TSTOP, ', tracked nodes: ', LIST_TAGGED%NUM_NODES, ", burned acres: ", ACRES, "   "!, " | Actual timings: ", T, " of ", TSTOP
          call flush(6)
       END IF
       ITIMESTEP = ITIMESTEP + 1
@@ -1616,9 +1616,14 @@ DO
 
       IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(50, IT1, IT2)
 
-      ! Don't stop for lack of tagged nodes while fixed ignitions are still pending (T < T_IGN),
-      ! otherwise SIMULATION_TSTART < T_IGN ends the case before it ignites (0 acres)
-      IF (LIST_TAGGED%NUM_NODES .LE. 2 .AND. ALL(ALREADY_IGNITED(1:MIN(NUM_IGNITIONS,100)))) THEN
+      ! Active WU-E structure fires can continue to emit transient heat even
+      ! when the surface front has too few tagged cells to propagate.
+      ! Added a delay so this check starts at least DT_METEOROLOGY time after ignition (otherwise it triggers immediately)
+      IF (T - (SIMULATION_TSTART + (IWX_BAND - 1) * DT_METEOROLOGY) .GT. DT_METEOROLOGY .AND. &
+         LIST_TAGGED%NUM_NODES .LE. 2 .AND. &
+          ALL(ALREADY_IGNITED(1:MIN(NUM_IGNITIONS,100))) .AND. &
+          .NOT. (USE_BLDG_SPREAD_MODEL .AND. BLDG_SPREAD_MODEL_TYPE .EQ. 2 .AND. &
+                 LIST_WUI_BURNING%NUM_NODES .GT. 0)) THEN
          IF(.NOT. (ENABLE_SPOTTING .AND. (.NOT. USE_SUPERSEDED_SPOTTING))) THEN
             if (FEEDBACK_LEVEL .ge. 3) then
                WRITE(LOG_MSG,'(A,I0,A)') '[',ICASE,'] STOPPING: LESS THAN 2 NODES TAGGED FOR FIRE SPREAD'
@@ -1702,13 +1707,13 @@ DO
                   SUPP(IT_EA)%SDIBAR = 0
                ENDIF
                IF ( ABS(SUPP(IT_EA)%DADT) .LT. 1E-6 ) THEN
-                  SUPP(IT_EA)%DC_PER_DAY = 0.
-               ELSE IF (USE_SDI_LOG_FUNCTION) THEN
+                  SUPP(IT_EA)%DADT = 1.E-6 ! Used to be SUPP(IT_EA)%DC_PER_DAY = 0 but then a slow fire that didnt add any burning cells between DT_EXTENDED_ATTACK would have 0 containment increase
+               ENDIF
+               IF (USE_SDI_LOG_FUNCTION) THEN
                   SUPP(IT_EA)%DC_PER_DAY = 0.01 * DIURNAL_ADJUSTMENT_FACTOR * MAX_CONTAINMENT_PER_DAY * (1. - LOG10(SUPP(IT_EA)%DADT) / LOG10(AREA_NO_CONTAINMENT_CHANGE) )
                ELSE
                   SUPP(IT_EA)%DC_PER_DAY = 0.01 * DIURNAL_ADJUSTMENT_FACTOR * MAX_CONTAINMENT_PER_DAY * (1. - SUPP(IT_EA)%DADT        / AREA_NO_CONTAINMENT_CHANGE       )
                ENDIF
-               ! ENDIF
                IF (SUPP(IT_EA)%DC_PER_DAY .GT. 0.) THEN
                   SUPP(IT_EA)%DC_PER_DAY = SUPP(IT_EA)%DC_PER_DAY * EXP(-B_SDI * SUPP(IT_EA)%SDIBAR)
                ELSE

@@ -24,8 +24,8 @@ LW_MOISTURE_CONTENT = 60.0
 /
 
 &OUTPUTS
-OUTPUTS_DIRECTORY = './variants/diagonal/outputs'
 DUMP_TIMES_CSV = .TRUE.
+OUTPUTS_DIRECTORY = './variants/diagonal/outputs'
 DTDUMP = 1200.0
 DUMP_PHI = .TRUE.
 DUMP_SPREAD_RATE = .TRUE.

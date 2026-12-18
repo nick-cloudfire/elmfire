@@ -15,7 +15,7 @@
   "toa_invariance_passed": true,
   "minimum_active_count": 0.0,
   "nonnegative_active_counts_passed": true,
-  "dx5_normalized_l1_profile_error": 0.03634323614179054,
+  "dx5_normalized_l1_profile_error": 0.036343236378561926,
   "acceptance_dx5_normalized_l1_error": 0.15,
   "dx5_profile_passed": true,
   "ordered_profile_convergence_passed": true,
@@ -32,9 +32,9 @@
     "30": 0.0
   },
   "normalized_l1_profile_error_by_dx": {
-    "5": 0.03634323614179054,
-    "10": 0.07775448054386097,
-    "30": 0.3511004683882653
+    "5": 0.036343236378561926,
+    "10": 0.07775448082337345,
+    "30": 0.3511004689632788
   },
   "variants": [
     {
@@ -44,7 +44,7 @@
       "evaluation_time_s": 260.0,
       "consumption_enabled": false,
       "error": "",
-      "total_centerline_active_pcs": 19051.16121595353,
+      "total_centerline_active_pcs": 19051.161196880043,
       "minimum_full_raster_count": 0.0,
       "ember_file": "ember_flux_0000001_0000260.tif",
       "toa_file": "time_of_arrival_0000001_0000260.tif"
@@ -56,7 +56,7 @@
       "evaluation_time_s": 260.0,
       "consumption_enabled": true,
       "error": "",
-      "total_centerline_active_pcs": 19051.16121595353,
+      "total_centerline_active_pcs": 19051.161196880043,
       "minimum_full_raster_count": 0.0,
       "ember_file": "ember_flux_0000001_0000260.tif",
       "toa_file": "time_of_arrival_0000001_0000260.tif"
@@ -68,7 +68,7 @@
       "evaluation_time_s": 50.0,
       "consumption_enabled": true,
       "error": "",
-      "total_centerline_active_pcs": 3615.2512107184157,
+      "total_centerline_active_pcs": 3615.251205473207,
       "minimum_full_raster_count": 0.0,
       "ember_file": "ember_flux_0000001_0000050.tif",
       "toa_file": "time_of_arrival_0000001_0000050.tif"
@@ -80,7 +80,7 @@
       "evaluation_time_s": 100.0,
       "consumption_enabled": true,
       "error": "",
-      "total_centerline_active_pcs": 7296.1891845040955,
+      "total_centerline_active_pcs": 7296.18917878205,
       "minimum_full_raster_count": 0.0,
       "ember_file": "ember_flux_0000001_0000100.tif",
       "toa_file": "time_of_arrival_0000001_0000100.tif"
@@ -92,7 +92,7 @@
       "evaluation_time_s": 150.0,
       "consumption_enabled": true,
       "error": "",
-      "total_centerline_active_pcs": 10953.162355603185,
+      "total_centerline_active_pcs": 10953.162346066441,
       "minimum_full_raster_count": 0.0,
       "ember_file": "ember_flux_0000001_0000150.tif",
       "toa_file": "time_of_arrival_0000001_0000150.tif"
@@ -104,7 +104,7 @@
       "evaluation_time_s": 200.0,
       "consumption_enabled": true,
       "error": "",
-      "total_centerline_active_pcs": 14629.398649625946,
+      "total_centerline_active_pcs": 14629.39863722818,
       "minimum_full_raster_count": 0.0,
       "ember_file": "ember_flux_0000001_0000200.tif",
       "toa_file": "time_of_arrival_0000001_0000200.tif"
@@ -116,7 +116,7 @@
       "evaluation_time_s": 250.0,
       "consumption_enabled": true,
       "error": "",
-      "total_centerline_active_pcs": 18309.707563706208,
+      "total_centerline_active_pcs": 18309.707549401093,
       "minimum_full_raster_count": 0.0,
       "ember_file": "ember_flux_0000001_0000250.tif",
       "toa_file": "time_of_arrival_0000001_0000250.tif"
@@ -128,7 +128,7 @@
       "evaluation_time_s": 300.0,
       "consumption_enabled": true,
       "error": "",
-      "total_centerline_active_pcs": 21988.7920846045,
+      "total_centerline_active_pcs": 21988.792062669992,
       "minimum_full_raster_count": 0.0,
       "ember_file": "ember_flux_0000001_0000300.tif",
       "toa_file": "time_of_arrival_0000001_0000300.tif"
@@ -140,7 +140,7 @@
       "evaluation_time_s": 350.0,
       "consumption_enabled": true,
       "error": "",
-      "total_centerline_active_pcs": 25628.514886260033,
+      "total_centerline_active_pcs": 25628.51485955715,
       "minimum_full_raster_count": 0.0,
       "ember_file": "ember_flux_0000001_0000350.tif",
       "toa_file": "time_of_arrival_0000001_0000350.tif"
@@ -152,7 +152,7 @@
       "evaluation_time_s": 400.0,
       "consumption_enabled": true,
       "error": "",
-      "total_centerline_active_pcs": 29229.96542739868,
+      "total_centerline_active_pcs": 29229.96538925171,
       "minimum_full_raster_count": 0.0,
       "ember_file": "ember_flux_0000001_0000400.tif",
       "toa_file": "time_of_arrival_0000001_0000400.tif"
@@ -164,7 +164,7 @@
       "evaluation_time_s": 450.0,
       "consumption_enabled": true,
       "error": "",
-      "total_centerline_active_pcs": 32699.75204515457,
+      "total_centerline_active_pcs": 32699.752024173737,
       "minimum_full_raster_count": 0.0,
       "ember_file": "ember_flux_0000001_0000450.tif",
       "toa_file": "time_of_arrival_0000001_0000450.tif"
@@ -176,7 +176,7 @@
       "evaluation_time_s": 500.0,
       "consumption_enabled": true,
       "error": "",
-      "total_centerline_active_pcs": 35586.83320569992,
+      "total_centerline_active_pcs": 35586.83317518234,
       "minimum_full_raster_count": 0.0,
       "ember_file": "ember_flux_0000001_0000500.tif",
       "toa_file": "time_of_arrival_0000001_0000500.tif"

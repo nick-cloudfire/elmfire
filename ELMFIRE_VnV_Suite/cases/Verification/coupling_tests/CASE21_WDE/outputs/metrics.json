@@ -23,8 +23,8 @@
         {
           "name": "L/W ratio",
           "target": 1.24,
-          "measured": 1.2485918200051653,
-          "percent_error": 0.6928887100939791,
+          "measured": 1.2485918200051662,
+          "percent_error": 0.6928887100940507,
           "units": "-",
           "status": "PASS"
         }

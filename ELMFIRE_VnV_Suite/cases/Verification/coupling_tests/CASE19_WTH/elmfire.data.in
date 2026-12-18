@@ -28,8 +28,8 @@ LW_MOISTURE_CONTENT            = 60
 /
 
 &OUTPUTS
+DUMP_TIMES_CSV = .TRUE.
 OUTPUTS_DIRECTORY    = './outputs'
-DUMP_TIMES_CSV       = .TRUE.
 DTDUMP               = 100.0
 ACCUMULATE_EMBER_FLUX= .FALSE.
 DUMP_FLIN            = .TRUE.

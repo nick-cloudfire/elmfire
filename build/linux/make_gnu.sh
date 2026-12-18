@@ -11,7 +11,7 @@ ELMFIRE_VER=${ELMFIRE_VER:-$(tr -d '[:space:]' < ../../VERSION)}
 sed -i "s/VERSIONSTRING='ELMFIRE [^']*'/VERSIONSTRING='ELMFIRE $ELMFIRE_VER'/" ../source/elmfire.f90
 
 # Fast/debug build: compile only the main elmfire executable and skip the
-# gprof/block/perf/debug variants and elmfire_post. Enable with either:
+# gprof/perf/debug variants and elmfire_post. Enable with either:
 #   ./make_gnu.sh elmfire      (or: fast / --fast / -f)
 #   ELMFIRE_FAST=1 ./make_gnu.sh
 case "$1" in
@@ -54,7 +54,7 @@ ln -fs $ELMFIRE_INSTALL_DIR/elmfire_$ELMFIRE_VER $ELMFIRE_INSTALL_DIR/elmfire$EL
 rm -f *.o *.mod elmfire
 
 if [ -n "${ELMFIRE_FAST}" ]; then
-    echo "FAST build: skipping gprof/block/perf/debug variants and elmfire_post"
+    echo "FAST build: skipping gprof/perf/debug variants and elmfire_post"
     cd ..
     rm -f -r elmfire
     exit 0
@@ -67,12 +67,13 @@ cp -f elmfire_gprof $ELMFIRE_INSTALL_DIR/elmfire_gprof_$ELMFIRE_VER
 ln -fs $ELMFIRE_INSTALL_DIR/elmfire_gprof_$ELMFIRE_VER $ELMFIRE_INSTALL_DIR/elmfire_gprof$ELMFIRE_BIN_SUFFIX
 rm -f *.o *.mod elmfire_gprof
 
-echo "Making elmfire_gnu_mpi_block_linux"
-rm -f *.o *.mod elmfire_block
-make -f ../Makefile_elmfire gnu_mpi_block_linux
-cp -f elmfire_block $ELMFIRE_INSTALL_DIR/elmfire_block_$ELMFIRE_VER
-ln -fs $ELMFIRE_INSTALL_DIR/elmfire_block_$ELMFIRE_VER $ELMFIRE_INSTALL_DIR/elmfire_block$ELMFIRE_BIN_SUFFIX
-rm -f *.o *.mod elmfire_block
+# elmfire_block disabled: identical flags to elmfire_gprof (see Makefile_elmfire gnu_mpi_block_linux)
+# echo "Making elmfire_gnu_mpi_block_linux"
+# rm -f *.o *.mod elmfire_block
+# make -f ../Makefile_elmfire gnu_mpi_block_linux
+# cp -f elmfire_block $ELMFIRE_INSTALL_DIR/elmfire_block_$ELMFIRE_VER
+# ln -fs $ELMFIRE_INSTALL_DIR/elmfire_block_$ELMFIRE_VER $ELMFIRE_INSTALL_DIR/elmfire_block$ELMFIRE_BIN_SUFFIX
+# rm -f *.o *.mod elmfire_block
 
 echo "Making elmfire_gnu_mpi_perf_linux"
 rm -f *.o *.mod elmfire_perf

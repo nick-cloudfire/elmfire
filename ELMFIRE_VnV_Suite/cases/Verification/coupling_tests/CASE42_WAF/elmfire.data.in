@@ -33,8 +33,8 @@ FOLIAR_MOISTURE_CONTENT = 90.0
 /
 
 &OUTPUTS
-OUTPUTS_DIRECTORY = './variants/template/outputs'
 DUMP_TIMES_CSV = .TRUE.
+OUTPUTS_DIRECTORY = './variants/template/outputs'
 DTDUMP = 9999999.0
 DUMP_SPREAD_RATE = .TRUE.
 SPREAD_RATE_IN_M = .TRUE.
@@ -73,7 +73,7 @@ USE_BLDG_SPREAD_MODEL = .FALSE.
 
 &MISCELLANEOUS
 MISCELLANEOUS_INPUTS_DIRECTORY = './data/misc/'
-FUEL_MODEL_FILE = 'fuel_models.csv'
+! Use ELMFIRE built-in fuel models; no external fuel CSV is required.
 PATH_TO_GDAL = 'auto'
 SCRATCH = './variants/template/scratch'
 /

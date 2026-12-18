@@ -32,7 +32,7 @@
     {
       "name": "maximum TOA-ROS relative error",
       "expected": "<= 0.05",
-      "calculated": 0.028024048992562913,
+      "calculated": 0.028024048992561848,
       "units": "fraction",
       "status": "PASS"
     },
@@ -74,12 +74,12 @@
       "toa_required": true,
       "measured_ros_m_min": 2.1788506507873535,
       "measured_ir_kw_m2": 693.9341430664062,
-      "toa_ros_m_min": 2.172464733655828,
+      "toa_ros_m_min": 2.1724647336558247,
       "toa_r2": 0.9999938440207852,
       "ros_relative_error": 6.017140743763108e-08,
       "ir_relative_error": 1.676355100622253e-07,
       "ir_absolute_error_kw_m2": 0.00011632802352323779,
-      "toa_ros_relative_error": 0.0029308050136238046,
+      "toa_ros_relative_error": 0.0029308050136252315,
       "terminal_evidence": {
         "mode": "regular",
         "configured_tstop_s": 8268.0,
@@ -123,12 +123,12 @@
       "toa_required": true,
       "measured_ros_m_min": 1.4813470840454102,
       "measured_ir_kw_m2": 542.8372802734375,
-      "toa_ros_m_min": 1.5000000000000027,
+      "toa_ros_m_min": 1.5,
       "toa_r2": 1.0,
       "ros_relative_error": 3.421863409291916e-08,
       "ir_relative_error": 1.7236851785715215e-07,
       "ir_absolute_error_kw_m2": 9.356807356653007e-05,
-      "toa_ros_relative_error": 0.012591825931639376,
+      "toa_ros_relative_error": 0.012591825931637577,
       "terminal_evidence": {
         "mode": "regular",
         "configured_tstop_s": 12160.0,
@@ -172,12 +172,12 @@
       "toa_required": true,
       "measured_ros_m_min": 1.0694552659988403,
       "measured_ir_kw_m2": 477.3888854980469,
-      "toa_ros_m_min": 1.072377212809136,
+      "toa_ros_m_min": 1.0723772128091338,
       "toa_r2": 0.9999972392081312,
       "ros_relative_error": 2.713237674732719e-07,
       "ir_relative_error": 2.2301023495140233e-08,
       "ir_absolute_error_kw_m2": 1.064626098923327e-05,
-      "toa_ros_relative_error": 0.0027324544229457965,
+      "toa_ros_relative_error": 0.00273245442294372,
       "terminal_evidence": {
         "mode": "regular",
         "configured_tstop_s": 16856.0,
@@ -221,12 +221,12 @@
       "toa_required": true,
       "measured_ros_m_min": 0.8337773680686951,
       "measured_ir_kw_m2": 425.5053405761719,
-      "toa_ros_m_min": 0.8571428571428591,
+      "toa_ros_m_min": 0.8571428571428582,
       "toa_r2": 1.0,
       "ros_relative_error": 3.8352706378687734e-07,
       "ir_relative_error": 8.846496698783067e-08,
       "ir_absolute_error_kw_m2": 3.764231257719075e-05,
-      "toa_ros_relative_error": 0.028024048992562913,
+      "toa_ros_relative_error": 0.028024048992561848,
       "terminal_evidence": {
         "mode": "regular",
         "configured_tstop_s": 21595.0,
@@ -270,12 +270,12 @@
       "toa_required": true,
       "measured_ros_m_min": 0.518179714679718,
       "measured_ir_kw_m2": 289.2979431152344,
-      "toa_ros_m_min": 0.526315789473684,
+      "toa_ros_m_min": 0.526315789473686,
       "toa_r2": 1.0,
       "ros_relative_error": 1.2037992101647334e-06,
       "ir_relative_error": 9.403870512967607e-07,
       "ir_absolute_error_kw_m2": 0.00027205178383837847,
-      "toa_ros_relative_error": 0.015702483408727857,
+      "toa_ros_relative_error": 0.015702483408731715,
       "terminal_evidence": {
         "mode": "regular",
         "configured_tstop_s": 21603.0,
@@ -317,14 +317,14 @@
         "ilh_percent": 90.0
       },
       "toa_required": true,
-      "measured_ros_m_min": 0.19874709844589233,
+      "measured_ros_m_min": 0.19874711334705353,
       "measured_ir_kw_m2": 117.31470489501953,
-      "toa_ros_m_min": 0.20216606498194947,
+      "toa_ros_m_min": 0.20216606498194972,
       "toa_r2": 0.9999609028827607,
-      "ros_relative_error": 2.179562603745017e-06,
+      "ros_relative_error": 2.2545382576709436e-06,
       "ir_relative_error": 1.9910417327610543e-06,
       "ir_absolute_error_kw_m2": 0.00023357800824896913,
-      "toa_ros_relative_error": 0.01720481554895772,
+      "toa_ros_relative_error": 0.01720481554895898,
       "terminal_evidence": {
         "mode": "regular",
         "configured_tstop_s": 21600.0,
@@ -375,16 +375,16 @@
       "ir_absolute_error_kw_m2": 0.0002098034306712384,
       "toa_ros_relative_error": null,
       "terminal_evidence": {
-        "mode": "stalled_expected_extinction",
+        "mode": "regular",
         "configured_tstop_s": 600.0,
         "configured_timestep_s": 5.0,
         "configured_meteorology_interval_s": 9999999.0,
-        "recorded_final_time_s": 10000004.0,
-        "pre_jump_time_s": 5.0
+        "recorded_final_time_s": 600.0,
+        "pre_jump_time_s": null
       },
       "source_files": [
-        "variants/fuel_003_r_100/outputs/vs_0000001_*******.tif",
-        "variants/fuel_003_r_100/outputs/ir_0000001_*******.tif"
+        "variants/fuel_003_r_100/outputs/vs_0000001_0000600.tif",
+        "variants/fuel_003_r_100/outputs/ir_0000001_0000600.tif"
       ]
     },
     {
@@ -423,16 +423,16 @@
       "ir_absolute_error_kw_m2": 0.0,
       "toa_ros_relative_error": null,
       "terminal_evidence": {
-        "mode": "stalled_expected_extinction",
+        "mode": "regular",
         "configured_tstop_s": 600.0,
         "configured_timestep_s": 5.0,
         "configured_meteorology_interval_s": 9999999.0,
-        "recorded_final_time_s": 10000004.0,
-        "pre_jump_time_s": 5.0
+        "recorded_final_time_s": 600.0,
+        "pre_jump_time_s": null
       },
       "source_files": [
-        "variants/fuel_003_r_110/outputs/vs_0000001_*******.tif",
-        "variants/fuel_003_r_110/outputs/ir_0000001_*******.tif"
+        "variants/fuel_003_r_110/outputs/vs_0000001_0000600.tif",
+        "variants/fuel_003_r_110/outputs/ir_0000001_0000600.tif"
       ]
     },
     {
@@ -464,12 +464,12 @@
       "toa_required": true,
       "measured_ros_m_min": 0.2917647361755371,
       "measured_ir_kw_m2": 532.2379760742188,
-      "toa_ros_m_min": 0.2941176470588239,
+      "toa_ros_m_min": 0.2941176470588238,
       "toa_r2": 1.0,
       "ros_relative_error": 3.7785607595042737e-07,
       "ir_relative_error": 7.862978478777573e-08,
       "ir_absolute_error_kw_m2": 4.184976080523484e-05,
-      "toa_ros_relative_error": 0.008064792367543273,
+      "toa_ros_relative_error": 0.008064792367543082,
       "terminal_evidence": {
         "mode": "regular",
         "configured_tstop_s": 21624.0,
@@ -562,12 +562,12 @@
       "toa_required": true,
       "measured_ros_m_min": 0.14320820569992065,
       "measured_ir_kw_m2": 366.1507568359375,
-      "toa_ros_m_min": 0.1457265683821922,
-      "toa_r2": 0.999922704318252,
+      "toa_ros_m_min": 0.14572656838219195,
+      "toa_r2": 0.9999227043182521,
       "ros_relative_error": 4.564941876887421e-07,
       "ir_relative_error": 1.35423021043617e-07,
       "ir_absolute_error_kw_m2": 4.958523493314715e-05,
-      "toa_ros_relative_error": 0.017585788421091812,
+      "toa_ros_relative_error": 0.01758578842109007,
       "terminal_evidence": {
         "mode": "regular",
         "configured_tstop_s": 21736.0,
@@ -611,12 +611,12 @@
       "toa_required": true,
       "measured_ros_m_min": 0.11164914816617966,
       "measured_ir_kw_m2": 326.3567810058594,
-      "toa_ros_m_min": 0.11422479439537017,
+      "toa_ros_m_min": 0.11422479439537007,
       "toa_r2": 0.9998958875585632,
       "ros_relative_error": 6.40858467544708e-07,
       "ir_relative_error": 2.2994643255494197e-07,
       "ir_absolute_error_kw_m2": 7.504456027618289e-05,
-      "toa_ros_relative_error": 0.0230697633920456,
+      "toa_ros_relative_error": 0.02306976339204473,
       "terminal_evidence": {
         "mode": "regular",
         "configured_tstop_s": 21708.0,
@@ -763,16 +763,16 @@
       "ir_absolute_error_kw_m2": 0.00026390285317615353,
       "toa_ros_relative_error": null,
       "terminal_evidence": {
-        "mode": "stalled_expected_extinction",
+        "mode": "regular",
         "configured_tstop_s": 600.0,
         "configured_timestep_s": 5.0,
         "configured_meteorology_interval_s": 9999999.0,
-        "recorded_final_time_s": 10000004.0,
-        "pre_jump_time_s": 5.0
+        "recorded_final_time_s": 600.0,
+        "pre_jump_time_s": null
       },
       "source_files": [
-        "variants/fuel_186_r_100/outputs/vs_0000001_*******.tif",
-        "variants/fuel_186_r_100/outputs/ir_0000001_*******.tif"
+        "variants/fuel_186_r_100/outputs/vs_0000001_0000600.tif",
+        "variants/fuel_186_r_100/outputs/ir_0000001_0000600.tif"
       ]
     },
     {
@@ -811,16 +811,16 @@
       "ir_absolute_error_kw_m2": 0.0,
       "toa_ros_relative_error": null,
       "terminal_evidence": {
-        "mode": "stalled_expected_extinction",
+        "mode": "regular",
         "configured_tstop_s": 600.0,
         "configured_timestep_s": 5.0,
         "configured_meteorology_interval_s": 9999999.0,
-        "recorded_final_time_s": 10000004.0,
-        "pre_jump_time_s": 5.0
+        "recorded_final_time_s": 600.0,
+        "pre_jump_time_s": null
       },
       "source_files": [
-        "variants/fuel_186_r_110/outputs/vs_0000001_*******.tif",
-        "variants/fuel_186_r_110/outputs/ir_0000001_*******.tif"
+        "variants/fuel_186_r_110/outputs/vs_0000001_0000600.tif",
+        "variants/fuel_186_r_110/outputs/ir_0000001_0000600.tif"
       ]
     }
   ],

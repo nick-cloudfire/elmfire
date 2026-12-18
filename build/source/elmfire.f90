@@ -724,6 +724,7 @@ IF (MODE .NE. 1) THEN
                FLAME_LENGTH_TO_DUMP%R4(IX,IY,1) = C%FLAME_LENGTH
                DEBUG_CFFDRS_TO_DUMP%R4(IX,IY,1) = C%WSV
                REACTION_INTENSITY_TO_DUMP%R4(IX,IY,1) = C%IR
+               MIDFLAME_WINDSPEED_TO_DUMP%R4(IX,IY,1) = C%WSMF
                IF (SURFACE_MODEL_CFFDRS .AND. DUMP_CFFDRS_DEBUG) THEN
                   CFFDRS_ISI_TO_DUMP%R4(IX,IY,1)  = C%ISI
                   CFFDRS_RSI_TO_DUMP%R4(IX,IY,1)  = C%RSI_FBP
@@ -744,7 +745,6 @@ IF (MODE .NE. 1) THEN
                   CFFDRS_BUI_TO_DUMP%R4(IX,IY,1)  = C%BUI
                   CFFDRS_GCF_TO_DUMP%R4(IX,IY,1)  = C%GCF
                ENDIF
-               MIDFLAME_WINDSPEED_TO_DUMP%R4(IX,IY,1) = C%WSMF
 
                if (SURFACE_MODEL_ROTHERMEL) then
                   IASP = MIN(MAX(NINT(ASP%R4(C%IX,C%IY,1)),0),360)
