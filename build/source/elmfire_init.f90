@@ -341,14 +341,14 @@ if (MODE .ne. 2) then
             if (X_LINE_IGN_START(I) .lt. ASP%XLLCORNER .or. &
                Y_LINE_IGN_START(I) .lt. ASP%YLLCORNER .or. &
                X_LINE_IGN_START(I) .gt. ASP%XLLCORNER + ASP%NCOLS * ASP%CELLSIZE .or. &
-               Y_LINE_IGN_START(I) .lt. ASP%YLLCORNER - ASP%NROWS * ASP%CELLSIZE) then ! note that y increases upwards in the northern hemisphere, might need to change this later. 
+               Y_LINE_IGN_START(I) .gt. ASP%YLLCORNER + ASP%NROWS * ASP%CELLSIZE) then ! note that y increases upwards in the northern hemisphere, might need to change this later. 
                WRITE(*,*) "[ERROR] Starting Ignition point ", I, " is outside the bounds of the raster."
                GOOD_INPUTS = .FALSE.
             endif
             if (X_LINE_IGN_END(I) .lt. ASP%XLLCORNER .or. &
                Y_LINE_IGN_END(I) .lt. ASP%YLLCORNER .or. &
                X_LINE_IGN_END(I) .gt. ASP%XLLCORNER + ASP%NCOLS * ASP%CELLSIZE .or. &
-               Y_LINE_IGN_END(I) .lt. ASP%YLLCORNER - ASP%NROWS * ASP%CELLSIZE) then ! note that y increases upwards in the northern hemisphere, might need to change this later. 
+               Y_LINE_IGN_END(I) .gt. ASP%YLLCORNER + ASP%NROWS * ASP%CELLSIZE) then ! note that y increases upwards in the northern hemisphere, might need to change this later. 
                WRITE(*,*) "[ERROR] End Ignition point ", I, " is outside the bounds of the raster."
                GOOD_INPUTS = .FALSE.
             endif
@@ -359,15 +359,16 @@ if (MODE .ne. 2) then
             if (X_IGN(I) .lt. ASP%XLLCORNER .or. &
                Y_IGN(I) .lt. ASP%YLLCORNER .or. &
                X_IGN(I) .gt. ASP%XLLCORNER + ASP%NCOLS * ASP%CELLSIZE .or. &
-               Y_IGN(I) .lt. ASP%YLLCORNER - ASP%NROWS * ASP%CELLSIZE) then ! note that y increases upwards in the northern hemisphere, might need to change this later. 
+               Y_IGN(I) .gt. ASP%YLLCORNER + ASP%NROWS * ASP%CELLSIZE) then ! note that y increases upwards in the northern hemisphere, might need to change this later. 
                WRITE(*,*) "[ERROR] Ignition point ", I, " is outside the bounds of the raster."
                GOOD_INPUTS = .FALSE.
-            endif
-            ix_ign = ICOL_FROM_X(X_IGN(I), ASP%XLLCORNER, ASP%CELLSIZE)
-            iy_ign = IROW_FROM_Y(Y_IGN(I), ASP%YLLCORNER, ASP%CELLSIZE)
-            if (ISNONBURNABLE(ix_ign, iy_ign)) then
-               WRITE(*,*) "[ERROR] Ignition point ", I, " is on a non-burnable cell."
-               GOOD_INPUTS = .FALSE.
+            else ! only index the grid for in-bounds points
+               ix_ign = ICOL_FROM_X(X_IGN(I), ASP%XLLCORNER, ASP%CELLSIZE)
+               iy_ign = IROW_FROM_Y(Y_IGN(I), ASP%YLLCORNER, ASP%CELLSIZE)
+               if (ISNONBURNABLE(ix_ign, iy_ign) .AND. .NOT. ALLOW_NONBURNABLE_PIXEL_IGNITION) then
+                  WRITE(*,*) "[ERROR] Ignition point ", I, " is on a non-burnable cell (set ALLOW_NONBURNABLE_PIXEL_IGNITION = .TRUE. to permit)."
+                  GOOD_INPUTS = .FALSE.
+               endif
             endif
          endif      
       enddo
@@ -494,8 +495,9 @@ END SUBROUTINE INIT_LOOKUP_TABLES
 SUBROUTINE INIT_RASTERS
 ! *****************************************************************************
 ! Computes derived rasters from the input rasters: wind adjustment factor
-! (WAF), 1-cos(slope) (OMCOSSLPRAD) and the ISNONBURNABLE mask from FBFM, and
-! optionally adds ADD_TO_IGNITION_MASK to burnable cells of the ignition mask.
+! (WAF), 1-cos(slope) (OMCOSSLPRAD) and the ISNONBURNABLE mask from FBFM.
+! Called before CHECK_INPUTS / DETERMINE_NUM_CASES_TOTAL, which use ISNONBURNABLE.
+! ADD_TO_IGNITION_MASK is applied later, in APPLY_ADD_TO_IGNITION_MASK.
 
 INTEGER :: IX, IY, J
 REAL :: ARG
@@ -535,6 +537,18 @@ DO IX = 1, FBFM%NCOLS
 ENDDO
 ENDDO
 
+! *****************************************************************************
+END SUBROUTINE INIT_RASTERS
+! *****************************************************************************
+
+! *****************************************************************************
+SUBROUTINE APPLY_ADD_TO_IGNITION_MASK
+! *****************************************************************************
+! Optionally adds ADD_TO_IGNITION_MASK to burnable cells of the ignition mask.
+! Split out of INIT_RASTERS so it still runs after DETERMINE_NUM_CASES_TOTAL.
+
+INTEGER :: IX, IY
+
 ! MODE=2 uses a fixed threshold on the raw mask; preserve ignition weighting in other modes.
 IF (MODE .NE. 2 .AND. USE_IGNITION_MASK .AND. ADD_TO_IGNITION_MASK .GT. 0.) THEN
    DO IY = 1, IGN_MASK%NROWS
@@ -545,7 +559,7 @@ IF (MODE .NE. 2 .AND. USE_IGNITION_MASK .AND. ADD_TO_IGNITION_MASK .GT. 0.) THEN
 ENDIF
 
 ! *****************************************************************************
-END SUBROUTINE INIT_RASTERS
+END SUBROUTINE APPLY_ADD_TO_IGNITION_MASK
 ! *****************************************************************************
 
 ! *****************************************************************************
