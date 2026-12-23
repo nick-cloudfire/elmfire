@@ -11,6 +11,17 @@ Please create issues with your errors, requests or observations so they can be w
 ### Added
 - **`DUMP_MIDFLAME_WINDSPEED` (`&OUTPUTS`)**: Added an option to output the midflame windspeed at each cell (in ft/min, without any limits applied).
 - Added an acreage measure in the output line of the level set mode.
+- **`CASE_SCHEDULING` (`&SIMULATOR`)**: chooses how ensemble members are shared out across MPI ranks. `'WINDOWED'` (default) runs lockstep rounds of one case per rank that share a sliding weather window, minimizing the RAM requirements of a run (ideal for large landscapes or large multiband weather rasters). `'DYNAMIC'` has rank 0 hand the next case to whichever rank finishes first, so ranks never wait for each other (ideal for running large numbers of monte carlo cases). `'AUTO'` uses `'DYNAMIC'` when possible. `'DYNAMIC'` needs all weather bands in memory (see `WX_BANDS_KEPT_IN_MEM`) and is not available with CSV ignitions and `ONLY_READ_NEEDED_WX_BANDS`; in those cases ELMFIRE warns and falls back to `'WINDOWED'`.
+
+### Changed
+- **Reproducible ensemble members**: each case now reseeds the random number generator from the seed base and its case number, so a case gives the same fire whatever the number of ranks, the scheduling mode, or the case that ran before it on the same rank. The seed base is printed at startup; to replay a run made with `RANDOMIZE_RANDOM_SEED = .TRUE.`, set `SEED` to that value and `RANDOMIZE_RANDOM_SEED = .FALSE.`. Results for a given `SEED` differ from earlier builds.
+- **Stalled-fire stop**: a case now stops early only if the fire front (PHI) changes by less than 0.001 over at least 6 hours of simulated time with no embers in flight. The old check compared consecutive timesteps and stopped fires that were slow but still spreading, so some fires now run longer. A case is also no longer stopped for having too few tagged nodes while ignitions are still pending.
+- `DEAD_MC_IN_PERCENT` (`&INPUTS`) is now honoured in CFFDRS runs; it was previously forced to `.FALSE.`. CFFDRS input files with dead fuel moisture stored as fractions must now set `DEAD_MC_IN_PERCENT = .FALSE.` (the bundled FBP verification cases already do).
+- `SPATIAL_PERTURBATION` and `TEMPORAL_PERTURBATION` (`&MONTE_CARLO`) now default to `'GLOBAL'` and `'STATIC'`, the only options that are implemented, so they no longer have to be set for each perturbed raster. `'PIXEL'` and `'DYNAMIC'` were accepted before but never implemented, and they scrambled the Monte Carlo coefficients; they now stop the run with an error.
+- `CALCULATE_TIMES_BURNED` no longer requires `DUMP_BINARY_OUTPUTS`, and `USE_EMBER_COUNT_BINS` no longer requires `CALCULATE_TIMES_BURNED`.
+
+### Removed
+- Removed `NEMBERS_MIN_LO` and `NEMBERS_MIN_HI` (`&SPOTTING`), as they were never used in the code.
 
 ### Fixed
 - Fixed an omission with the input geotiff file parsing. If `USE_BSQ_XML_HEADER` was set to `FALSE`, ELMFIRE would never actually convert the .tif files to .bsq (plus sidecars). The conversion is now added. 
@@ -23,6 +34,26 @@ Please create issues with your errors, requests or observations so they can be w
 - Fixed a bug with initialising a simulation with a pre-burnt phi field instead of ignition points. 
 - Fixed an issue with the suppression validation case. 
 - Fixed a bug in makeBarrierFile.py which would use OSM river data instead of GRWL.
+- Fixed a bug where the weather lagged by up to one hour and was then extrapolated past the input values. For example, with wind rising from 10 to 20 mph between hours 2 and 3, ELMFIRE used 10 mph at 2.5 h and 25 mph at 3.5 h. This affects wind, fuel moisture, and the CFFDRS BUI and curing bands, so results change for any run with time-varying weather.
+- Fixed a bug where the threshold interface model (`INTERFACE_MODEL_TYPE = 2`) never ran. Its switch was accidentally replaced during the `DEBUG_LEVEL` to `FEEDBACK_LEVEL` change, so in ELMFIRE 1.1 the setting was read but ignored. The WU-E threshold verification case (CASE46_WUT) now passes all seven variants.
+- Fixed a bug where a fire's result depended on the number of MPI ranks or on the fire run before it on the same rank. Random ignition points differed between 1–2 ranks and 3 or more, flux-limiter face values carried over between cells and fires, and embers landing on the domain edge left cells burned for the next fire. Results shift slightly (tutorial 1 burns 9,820.7 acres instead of 9,822.9).
+- Fixed a random startup crash, or a silently corrupted input raster, when two inputs point at the same file (for example M1/M10/M100 in CFFDRS runs, or `IGNITION_MASK_FILENAME` set to the same file as `ADJ_FILENAME`). Several ranks converted the same GeoTIFF at once and could read each other's partly written copy. All inputs that share a file are now read on one rank.
+- Fixed the times burned, flame length and ember count statistics: the fires run by rank 0 were not counted, ignition cells and starting perimeters were left out (they are now also stored in `toa_*.bin`), and hourly burn counts could be written outside their array for fixed and CSV ignitions.
+- Fixed initial attack containment recording the stop time relative to the starting weather band. For fires starting after the first band, `fire_size_stats.csv` reported a stop time before ignition and the final outputs were labelled with that time.
+- Final outputs are now labelled with the time the case actually stopped (maximum runtime, stalled fire, containment) instead of the time the simulation loop ended.
+- Fixed the ignition checks: the northern bounds check for point and line ignitions, `ALLOW_NONBURNABLE_PIXEL_IGNITION` being ignored by the input check, and PHI > 0 instead of PHI < 0 being treated as an ignition source.
+- Fixed `DUMP_CFFDRS_DEBUG` writing empty headers and all-zero rasters in Rothermel runs; the CFFDRS debug rasters are now written only in CFFDRS runs.
+- Fixed ember burnout (`EMBER_CONSUMPTION`) reading the wind from the wrong hour; it now uses the wind already selected for the current step.
+- Fixed `elmfire_post` crashing when a percentile pick landed on a case with no binary output file; such cases are now treated as unburned.
+- Fixed the `examples/monte_carlo` input file, which no longer ran because it set `FEEDBACK_LEVEL` to a word instead of a number.
+
+### Developer / Internal
+These changes are implementation details with no direct user-facing input or behavior change; they are listed for developers working on the source.
+
+- Moved subroutines out of `elmfire.f90` into their modules.
+- Both case-scheduling modes now run each case through `RUN_CASE` and collect results with `SEND_CASE_RESULTS` / `RECEIVE_CASE_RESULTS`. A rank with no case in the last `'WINDOWED'` round makes a "virtual run" so it still joins the collective weather reloads.
+- Removed an unmatched MPI message (tag 1234) from the `'WINDOWED'` scheduler.
+- `SHARE_IO_RANK_FOR_SAME_FILE` (`elmfire_io.f90`) gives every input slot that names the same file one I/O rank. When adding a new raster input to `SETUP_PARALLEL_IO`, add its filename there too.
 
 
 ## ELMFIRE 1.1
