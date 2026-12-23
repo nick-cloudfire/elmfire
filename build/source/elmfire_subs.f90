@@ -2442,16 +2442,20 @@ END SUBROUTINE SEND_CASE_RESULTS
 ! *****************************************************************************
 SUBROUTINE RECEIVE_CASE_RESULTS(IRANK_FROM, IT1)
 ! *****************************************************************************
-! Rank 0: after receiving tag 210 from IRANK_FROM, receive that case's results and add them to the
-! ensemble totals.
+! Rank 0: waits for the next worker rank to finish a case (tag 210, from any rank), receives that case's
+! results and adds them to the ensemble totals. Returns the sender in IRANK_FROM.
 ! Matched by SEND_CASE_RESULTS. Used by both CASE_SCHEDULING modes.
 
-INTEGER, INTENT(IN) :: IRANK_FROM
+INTEGER, INTENT(OUT) :: IRANK_FROM
 INTEGER, INTENT(INOUT) :: IT1 ! caller's profiling clock
 INTEGER :: ICASE_RECV, IT2, N_BURNED, N_EMBERS
 
 N_BURNED = 0
 N_EMBERS = 0
+
+IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
+CALL MPI_RECV(IRANK_FROM, 1, MPI_INTEGER, MPI_ANY_SOURCE, 210, MPI_COMM_WORLD, ISTATUS)
+IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(17, IT1, IT2)
 
 CALL MPI_RECV(ICASE_RECV, 1, MPI_INTEGER, IRANK_FROM, 211, MPI_COMM_WORLD, ISTATUS)
 IF (NUM_MONTE_CARLO_VARIABLES .GT. 0) THEN

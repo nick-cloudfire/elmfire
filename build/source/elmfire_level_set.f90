@@ -137,10 +137,6 @@ phi_previous(:,:) = 2
 T_PHI_SNAPSHOT = -1.0D0
 
 DO
-   ! if (ICASE .ge. 9945) then
-   !    WRITE(LOG_MSG,'(A,I0,A,F12.1)') '[',ICASE,'] IN LEVEL SET LOOP, T IS ',T
-   !    WRITE(*,'(A)') TRIM(LOG_MSG)
-   ! endif
    DAY_OF_SIM = ceiling(((12 + mod(HOUR_OF_YEAR, 24) + IWX_BAND + floor((T- (IWX_BAND - 1) * DT_METEOROLOGY)/3600) - 1)/24.0)) ! Corrected for the wx band offset
    ! Every rank visits exactly one rendezvous per resident window. A completed
    ! rank waits here immediately, then participates in subsequent windows while
@@ -175,10 +171,6 @@ DO
       ENDIF
       IF (local_complete == 1) CYCLE
    ENDIF
-   ! if (ICASE .ge. 9945) then
-   !    WRITE(LOG_MSG,'(A,I0,A,F12.1)') '[',ICASE,'] PASSED WEATHER SLICE CHECK, T IS ',T
-   !    WRITE(*,'(A)') TRIM(LOG_MSG)
-   ! endif
    IF (T .ge. SIMULATION_TSTART + (IWX_BAND - 1) * DT_METEOROLOGY .and. .not. INITIATED .and. .not. IS_VIRTUAL_RUN) THEN ! START SIM
       ! ***************************************************************************************
       if (FEEDBACK_LEVEL .ge. 3) then
@@ -845,10 +837,6 @@ DO
       endif
    ENDIF
 
-   ! if (ICASE .ge. 9945) then
-   !    WRITE(LOG_MSG,'(A,I0,A,F12.1)') '[',ICASE,'] PASSED CASE START CHECK, T IS ',T
-   !    WRITE(*,'(A)') TRIM(LOG_MSG)
-   ! endif
    
    !main calculation section
    IF (START_CALCS .and. rank_finished .ne. 1) THEN
@@ -1952,9 +1940,6 @@ DO
          DT = DT_METEOROLOGY
       ENDIF
 
-      ! Copy PHIP into phi_previous, noting whether any cell changed by 0.001 or more this step
-      CALL UPDATE_PHI_PREVIOUS
-
       ! Stall check for an early exit. Previously PHI was compared with the previous timestep (DT <= 15 s), which
       ! stopped fires that were slow but still spreading (anything under ~0.5-1 ft/min). Now a snapshot of PHI is
       ! taken once all ignitions have occurred, and the case stops only if PHI has changed by less than 0.001
@@ -2012,10 +1997,6 @@ DO
 #endif
    ENDIF
 
-   ! if (ICASE .ge. 9945) then
-   !    WRITE(LOG_MSG,'(A,I0,A,F12.1)') '[',ICASE,'] PASSED MAIN BODY, T IS ',T
-   !    WRITE(*,'(A)') TRIM(LOG_MSG)
-   ! endif
 
    T = T + DT
 
@@ -2318,87 +2299,7 @@ DO
       ! (WINDOWED mode keeps looping to stay in step with the other ranks' weather reloads.)
       IF (DYNAMIC_CASE_SCHEDULING) EXIT
    ENDIF
-   ! if (ICASE .ge. 9945) then
-   !    WRITE(LOG_MSG,'(A,I0,A,F12.1)') '[',ICASE,'] PASSED CASE END CHECK, T IS ',T
-   !    WRITE(*,'(A)') TRIM(LOG_MSG)
-   ! endif
 ENDDO
-
-CONTAINS
-
-! *****************************************************************************
-SUBROUTINE UPDATE_PHI_PREVIOUS
-! *****************************************************************************
-! Copies PHIP into phi_previous and sets PHI_CHANGED if any cell changed by 0.001
-! or more since the previous call (the stalled-propagation check).
-!
-! The first call of a case compares and copies the whole grid. Later calls visit
-! only the cells that can have been written since the previous call:
-!   - every cell tagged so far this case: RK2_INTEGRATE and UNTAG_CELLS write only
-!     tagged cells, and ember and spot-fire ignitions tag the cell they ignite;
-!   - the fixed and random ignition cells, which are rewritten every step and stay
-!     untagged if nonburnable;
-!   - the two-cell border, which TAG_BAND never tags.
-! Every other cell still equals phi_previous, so the result is the same as the
-! whole-grid comparison and copy, which cost O(NX*NY) on every time step.
-
-INTEGER :: I, IX, IY
-
-IF (.NOT. PHI_PREVIOUS_SYNCED) THEN
-   PHI_CHANGED = .NOT. ALL(ABS(PHIP - phi_previous) .LT. 0.001)
-   phi_previous = PHIP
-   PHI_PREVIOUS_SYNCED = .TRUE.
-   RETURN
-ENDIF
-
-PHI_CHANGED = .FALSE.
-
-DO I = 1, NUM_EVERTAGGED
-   CALL UPDATE_PHI_PREVIOUS_CELL(INT(EVERTAGGED_IX(I)), INT(EVERTAGGED_IY(I)))
-ENDDO
-
-DO I = 1, NUM_IGNITIONS
-   CALL UPDATE_PHI_PREVIOUS_CELL(ICOL_FROM_X(X_IGN(I),ANALYSIS_XLLCORNER,ANALYSIS_CELLSIZE), &
-                                 IROW_FROM_Y(Y_IGN(I),ANALYSIS_YLLCORNER,ANALYSIS_CELLSIZE))
-ENDDO
-
-IF (RANDOM_IGNITIONS) CALL UPDATE_PHI_PREVIOUS_CELL(IX_IGN, IY_IGN)
-
-! Border: columns 1-2 and NX-1..NX on every row, then rows 1-2 and NY-1..NY in between
-DO IY = 1, NY
-   DO IX = 1, MIN(2, NX)
-      CALL UPDATE_PHI_PREVIOUS_CELL(IX, IY)
-   ENDDO
-   DO IX = MAX(3, NX - 1), NX
-      CALL UPDATE_PHI_PREVIOUS_CELL(IX, IY)
-   ENDDO
-ENDDO
-DO IX = 3, NX - 2
-   DO IY = 1, MIN(2, NY)
-      CALL UPDATE_PHI_PREVIOUS_CELL(IX, IY)
-   ENDDO
-   DO IY = MAX(3, NY - 1), NY
-      CALL UPDATE_PHI_PREVIOUS_CELL(IX, IY)
-   ENDDO
-ENDDO
-
-! *****************************************************************************
-END SUBROUTINE UPDATE_PHI_PREVIOUS
-! *****************************************************************************
-
-! *****************************************************************************
-SUBROUTINE UPDATE_PHI_PREVIOUS_CELL(IX, IY)
-! *****************************************************************************
-
-INTEGER, INTENT(IN) :: IX, IY
-
-IF (IX .LT. 1 .OR. IX .GT. NX .OR. IY .LT. 1 .OR. IY .GT. NY) RETURN
-IF (.NOT. (ABS(PHIP(IX,IY) - phi_previous(IX,IY)) .LT. 0.001)) PHI_CHANGED = .TRUE.
-phi_previous(IX,IY) = PHIP(IX,IY)
-
-! *****************************************************************************
-END SUBROUTINE UPDATE_PHI_PREVIOUS_CELL
-! *****************************************************************************
 
 ! *****************************************************************************
 END SUBROUTINE LEVEL_SET_PROPAGATION
@@ -3471,28 +3372,28 @@ END SUBROUTINE SAVE_BURNED_CELL
 ! *****************************************************************************
 SUBROUTINE RUN_CASE(ICASE, SEED_BASE, IT1)
 ! *****************************************************************************
-! Runs one ensemble member end to end on this rank (CASE_SCHEDULING = 'DYNAMIC'). Mirrors the per-case
-! steps of the WINDOWED loop, minus its collective calls.
+! Runs one ensemble member end to end on this rank, then hands its results to rank 0: a worker rank sends
+! them (SEND_CASE_RESULTS, matched by RECEIVE_CASE_RESULTS on rank 0); rank 0 adds its own case to the
+! totals directly. Used by both CASE_SCHEDULING modes. In WINDOWED mode LEVEL_SET_PROPAGATION makes
+! collective weather-reload calls, so every rank must call it the same number of times (see the virtual
+! runs in elmfire.f90).
 
 INTEGER, INTENT(IN) :: ICASE, SEED_BASE
 INTEGER, INTENT(INOUT) :: IT1 ! caller's profiling clock
 INTEGER :: IT2, IWX_BAND, NTIMESTEPS
 
 IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
-IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(12, IT1, IT2)
 
 IWX_BAND = STATS_IWX_BAND_START(ICASE)
 
+! Monte Carlo draws depend only on (SEED_BASE, ICASE), not on which rank runs the case
 CALL SEED_FOR_CASE(ICASE, SEED_BASE)
-IF (NUM_MONTE_CARLO_VARIABLES .GT. 0 ) CALL RANDOM_NUMBER(COEFFS(:))
+IF (NUM_MONTE_CARLO_VARIABLES .GT. 0) CALL RANDOM_NUMBER(COEFFS(:))
 IF (NUM_RASTERS_TO_PERTURB .GT. 0) CALL PERTURB_RASTERS(COEFFS(:))
 IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(14, IT1, IT2)
 
 IF (ENABLE_SPOTTING .AND. STOCHASTIC_SPOTTING) CALL SET_SPOTTING_PARAMETERS(COEFFS(:))
 IF (NUM_PARAMETERS_MISC .GT. 0) CALL SET_MISC_PARAMETERS(COEFFS(:))
-
-! Rank 0 only runs cases itself when NPROC == 1; record its coefficients directly (workers send them, tag 226)
-IF (IRANK_WORLD .EQ. 0 .AND. NUM_MONTE_CARLO_VARIABLES .GT. 0) COEFFS_UNSCALED_BY_CASE(ICASE,:) = COEFFS_UNSCALED(:)
 IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(15, IT1, IT2)
 
 CALL SYSTEM_CLOCK(IT1_LSP) ! Case run time is needed even when DUMP_TIMINGS is off
@@ -3502,8 +3403,16 @@ WRITE(*,'(A,I0,A, I6, A, I7, A, F8.1, A)') '[',ICASE,"] Meteorology band ", IWX_
    " complete.  Fire area: ", STATS_SURFACE_FIRE_AREA(ICASE), " acres."
 IF (DUMP_TIMINGS) TIMINGS(IRANK_HOST+1,80) = TIMINGS(IRANK_HOST+1,80) + STATS_WALL_CLOCK_TIME(ICASE)
 
-! Workers send their results to rank 0; with NPROC == 1 there is nothing to send, so add them here
-IF (IRANK_WORLD .EQ. 0) CALL ACCUMULATE_CASE_RESULTS(ICASE, NUM_BINARY_OUTPUTS, INT(STATS_NEMBERS(ICASE)))
+IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
+IF (IRANK_WORLD .EQ. 0) THEN
+   ! Record what a worker would have sent (tag 226). Must happen before rank 0 receives other ranks'
+   ! results, which overwrite COEFFS_UNSCALED and the BINARY_OUTPUTS_* / EMBER_OUTPUTS_* arrays.
+   IF (NUM_MONTE_CARLO_VARIABLES .GT. 0) COEFFS_UNSCALED_BY_CASE(ICASE,:) = COEFFS_UNSCALED(:)
+   CALL ACCUMULATE_CASE_RESULTS(ICASE, NUM_BINARY_OUTPUTS, INT(STATS_NEMBERS(ICASE)))
+ELSE
+   CALL SEND_CASE_RESULTS(ICASE)
+ENDIF
+IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(16, IT1, IT2)
 
 ! *****************************************************************************
 END SUBROUTINE RUN_CASE

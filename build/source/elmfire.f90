@@ -27,9 +27,9 @@ IMPLICIT NONE
 INTEGER :: COLOR, I, IASP, IBAND, ICASE, ICOL, IERR=0, IOS, &
            IRANK_TO_RUN_METEOROLOGY_BAND(0:10000)=-1,  IWX_BAND, &
            IRANK_FROM, IROW, IT1, IT2, IX, IY, IWD20_TIMES10, M, &
-           NTIMESTEPS, TOTALCASESRUN, IWX_MEM_BAND, DONE_CASES, DONE_CASES_LOCAL, &
-           DONE_CASES_PREV, IENS, N_ENS_MODE2, J, LU_COEFF, IWORK, &
-           IDEST, NEXT_CASE, ICASE_SEND ! CASE_SCHEDULING = 'DYNAMIC' dispatcher
+           NTIMESTEPS, IWX_MEM_BAND, IENS, N_ENS_MODE2, J, LU_COEFF, IWORK, &
+           DONE_CASES, CASES_THIS_ROUND, & ! CASE_SCHEDULING = 'WINDOWED'
+           IDEST, NEXT_CASE                ! CASE_SCHEDULING = 'DYNAMIC' dispatcher
 
 ! Mode 2 Monte Carlo coefficient log (per weather band x ensemble member):
 REAL, ALLOCATABLE, DIMENSION(:,:,:) :: COEFFS_MODE2, COEFFS_MODE2_GLOBAL
@@ -389,8 +389,6 @@ ENDIF
 
 !-----------------------------------------------------------------------------------------------------------------
 
-! (Fuel model clamp moved ahead of INIT_RASTERS, before CHECK_INPUTS)
-
 IF (USE_PYROMES .AND. ADJUSTMENT_FACTORS_BY_PYROME) THEN
    DO IY = 1, FBFM%NROWS
    DO IX = 1, FBFM%NCOLS
@@ -623,7 +621,6 @@ IF (MODE .NE. 1) THEN
          IF (IRANK_TO_RUN_METEOROLOGY_BAND(IWX_BAND + IWX_MEM_BAND - 1) .eq. -1) CYCLE
 
          IBAND = IWX_BAND + IWX_MEM_BAND - 1 ! Global weather band, for output filenames
-         IF (IRANK_WORLD .EQ. 0) WRITE(*,*) 'IWX_BAND: ', IWX_BAND + IWX_MEM_BAND -1
 
          N_ENS_MODE2 = 1
          IF (NUM_MONTE_CARLO_VARIABLES .GT. 0) N_ENS_MODE2 = MAX(NUM_ENSEMBLE_MEMBERS, 1)
@@ -913,21 +910,13 @@ IF (MODE .NE. 2) THEN
          NEXT_CASE = 0
          DO IDEST = 1, NPROC - 1
             NEXT_CASE = NEXT_CASE + 1
-            ICASE_SEND = MIN(NEXT_CASE, NUM_CASES_TOTAL + 1)
-            CALL MPI_SEND(ICASE_SEND, 1, MPI_INTEGER, IDEST, 1234, MPI_COMM_WORLD, IERR)
+            CALL MPI_SEND(NEXT_CASE, 1, MPI_INTEGER, IDEST, 1234, MPI_COMM_WORLD, IERR)
          ENDDO
 
-         TOTALCASESRUN = 0
-         DO WHILE (TOTALCASESRUN .LT. NUM_CASES_TOTAL)
-            IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
-            CALL MPI_RECV(IRANK_FROM, 1, MPI_INTEGER, MPI_ANY_SOURCE, 210, MPI_COMM_WORLD, ISTATUS)
-            IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(17, IT1, IT2)
+         DO I = 1, NUM_CASES_TOTAL
             CALL RECEIVE_CASE_RESULTS(IRANK_FROM, IT1)
-            TOTALCASESRUN = TOTALCASESRUN + 1
-
             NEXT_CASE = NEXT_CASE + 1
-            ICASE_SEND = MIN(NEXT_CASE, NUM_CASES_TOTAL + 1)
-            CALL MPI_SEND(ICASE_SEND, 1, MPI_INTEGER, IRANK_FROM, 1234, MPI_COMM_WORLD, IERR)
+            CALL MPI_SEND(NEXT_CASE, 1, MPI_INTEGER, IRANK_FROM, 1234, MPI_COMM_WORLD, IERR)
             IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(19, IT1, IT2)
          ENDDO
 
@@ -936,112 +925,46 @@ IF (MODE .NE. 2) THEN
             CALL MPI_RECV(ICASE, 1, MPI_INTEGER, 0, 1234, MPI_COMM_WORLD, ISTATUS)
             IF (ICASE .GT. NUM_CASES_TOTAL) EXIT
             CALL RUN_CASE(ICASE, SEED_BASE, IT1)
-            IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
-            CALL SEND_CASE_RESULTS(ICASE)
-            IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(16, IT1, IT2)
          ENDDO
       ENDIF
 
    ELSE
    ! ---------------------------------------------------------------------------------------------------------
-   ! CASE_SCHEDULING = 'WINDOWED' (default): lockstep rounds of NPROC cases sharing a sliding weather window
+   ! CASE_SCHEDULING = 'WINDOWED' (default): lockstep rounds. In each round rank r runs case DONE_CASES + r + 1,
+   ! and all ranks share one sliding weather window that starts at the earliest band any of them needs. That
+   ! window is reloaded collectively inside LEVEL_SET_PROPAGATION, so in the last round a rank left without a
+   ! case still makes a "virtual run" to take part in the reloads.
+   ! Workers send their results to rank 0 as soon as their case ends (RUN_CASE); rank 0 collects them after
+   ! its own case. Every rank can compute how many real cases a round had, so no extra messages are needed.
    ! ---------------------------------------------------------------------------------------------------------
-   DONE_CASES = 0
-   DONE_CASES_LOCAL = 0
-   DO WHILE (DONE_CASES .LT. NUM_CASES_TOTAL)
-
-      ICASE = IRANK_WORLD + DONE_CASES + 1
-      if (ICASE .gt. NUM_CASES_TOTAL) then
-         IS_VIRTUAL_RUN = .TRUE.
-      else
-         IS_VIRTUAL_RUN = .FALSE.
-      endif
-      IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
-      IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(12, IT1, IT2)
-
-      IF (ICASE .LE. NUM_CASES_TOTAL) THEN 
-         IWX_BAND = STATS_IWX_BAND_START(ICASE)
-      ELSE
-         IWX_BAND = WS%NBANDS
-      ENDIF 
-
-      call MPI_Allreduce(IWX_BAND, MIN_IWX_BAND, 1, MPI_INTEGER, MPI_MIN, MPI_COMM_WORLD, ierr)
-      
-      IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(13, IT1, IT2)
-
-      IF (.NOT. IS_VIRTUAL_RUN) CALL SEED_FOR_CASE(ICASE, SEED_BASE)
-      IF (NUM_MONTE_CARLO_VARIABLES .GT. 0 ) CALL RANDOM_NUMBER(COEFFS(:))
-      IF (NUM_RASTERS_TO_PERTURB .GT. 0) CALL PERTURB_RASTERS(COEFFS(:))
-
-      IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(14, IT1, IT2)
-      
-      IF (ENABLE_SPOTTING .AND. STOCHASTIC_SPOTTING) CALL SET_SPOTTING_PARAMETERS(COEFFS(:))
-      IF (NUM_PARAMETERS_MISC .GT. 0) CALL SET_MISC_PARAMETERS(COEFFS(:))
-
-      ! Record this rank's own Monte Carlo coefficients. Worker ranks (IRANK_WORLD /= 0) send
-      ! COEFFS_UNSCALED to rank 0 via tag 226 below, but rank 0 never sends to itself and in serial
-      ! runs (NPROC == 1) no send/recv happens at all - so without this, the cases run by rank 0
-      ! (i.e. ALL cases when serial) stay zero in COEFFS_UNSCALED_BY_CASE and coeffs.csv is all zeros.
-      IF (IRANK_WORLD .EQ. 0 .AND. NUM_MONTE_CARLO_VARIABLES .GT. 0 .AND. .NOT. IS_VIRTUAL_RUN) &
-         COEFFS_UNSCALED_BY_CASE(ICASE,:) = COEFFS_UNSCALED(:)
-
-      IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(15, IT1, IT2)
-   
-      ! Case statistics and acreage milestones need a fresh start even without profiling.
-      IF (DUMP_TIMINGS) THEN
-         IT1_LSP = IT1
-      ELSE
-         CALL SYSTEM_CLOCK(IT1_LSP)
-      ENDIF
-      CALL LEVEL_SET_PROPAGATION(IWX_BAND,ICASE,NTIMESTEPS, IS_VIRTUAL_RUN)
-      
-      ! Remember how many cases were complete before this round so we can compute exactly
-      ! how many worker ranks finished a real case this round (see rank-0 receive loop below).
-      DONE_CASES_PREV = DONE_CASES
-
-      if (.not. IS_VIRTUAL_RUN) DONE_CASES_LOCAL = DONE_CASES_LOCAL + 1
-      CALL MPI_ALLREDUCE(DONE_CASES_LOCAL, DONE_CASES, 1, MPI_INTEGER, MPI_SUM, MPI_COMM_WORLD, ierr)
-      
-      CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
-      
-      if (.not. IS_VIRTUAL_RUN) then
-         WRITE(*,'(A,I0,A, I6, A, I7, A, F8.1, A)') '[',ICASE,"] Meteorology band ", IWX_BAND, ": Case # ", ICASE, " complete.  Fire area: ", STATS_SURFACE_FIRE_AREA(ICASE), " acres."
-         IF (DUMP_TIMINGS) TIMINGS(IRANK_HOST+1,80) = TIMINGS(IRANK_HOST+1,80) + STATS_WALL_CLOCK_TIME(ICASE)
-         IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
-         IF (IRANK_WORLD .EQ. 0) THEN
-            ! Add rank 0's own case to the totals before the receives below overwrite its arrays
-            CALL ACCUMULATE_CASE_RESULTS(ICASE, NUM_BINARY_OUTPUTS, INT(STATS_NEMBERS(ICASE)))
+      DONE_CASES = 0
+      DO WHILE (DONE_CASES .LT. NUM_CASES_TOTAL)
+         ICASE = DONE_CASES + IRANK_WORLD + 1
+         IS_VIRTUAL_RUN = ICASE .GT. NUM_CASES_TOTAL
+         IF (IS_VIRTUAL_RUN) THEN
+            IWX_BAND = WS%NBANDS
          ELSE
-            CALL SEND_CASE_RESULTS(ICASE)
+            IWX_BAND = STATS_IWX_BAND_START(ICASE)
          ENDIF
-      endif
-      IF (IRANK_WORLD .EQ. 0 .AND. NPROC .GT. 1) THEN
-         ! Receive exactly one message from every OTHER rank that completed a real (non-virtual)
-         ! case this round. That count is (cases completed this round) - 1, because rank 0 ran one
-         ! of those cases itself and never sends to itself. Using mod(DONE_CASES, NPROC) here was
-         ! wrong: in a fully-subscribed round it is 0 (rank 0 under-receives, leaking messages into
-         ! MPI's buffer), and when oversubscribed (NPROC > NUM_CASES_TOTAL) it exceeds the number of
-         ! senders by one, so the final MPI_RECV blocks forever and the run stalls.
-         TOTALCASESRUN = 0
-         DO WHILE (TOTALCASESRUN .LT. (DONE_CASES - DONE_CASES_PREV - 1))
 
-            IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
+         IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
+         CALL MPI_ALLREDUCE(IWX_BAND, MIN_IWX_BAND, 1, MPI_INTEGER, MPI_MIN, MPI_COMM_WORLD, IERR)
+         IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(13, IT1, IT2)
 
-            CALL MPI_RECV(IRANK_FROM, 1, MPI_INTEGER, MPI_ANY_SOURCE, 210, MPI_COMM_WORLD, ISTATUS)
+         IF (IS_VIRTUAL_RUN) THEN
+            CALL LEVEL_SET_PROPAGATION(IWX_BAND, ICASE, NTIMESTEPS, .TRUE.)
+         ELSE
+            CALL RUN_CASE(ICASE, SEED_BASE, IT1)
+         ENDIF
 
-            IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(17, IT1, IT2)
-
-            CALL RECEIVE_CASE_RESULTS(IRANK_FROM, IT1)
-            TOTALCASESRUN = TOTALCASESRUN + 1
-            ! (Removed an unmatched MPI_SEND(ICASE, tag 1234) left over from the pre-memopt dispatcher;
-            !  in WINDOWED mode no rank ever receives tag 1234, so those messages were leaked.)
-
-         IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(19, IT1, IT2)
-
-         ENDDO
-      ENDIF
-      IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(16, IT1, IT2)
-   ENDDO
+         CASES_THIS_ROUND = MIN(NPROC, NUM_CASES_TOTAL - DONE_CASES)
+         DONE_CASES = DONE_CASES + CASES_THIS_ROUND
+         IF (IRANK_WORLD .EQ. 0) THEN ! Rank 0 ran one of this round's cases itself; collect the others
+            DO I = 2, CASES_THIS_ROUND
+               CALL RECEIVE_CASE_RESULTS(IRANK_FROM, IT1)
+            ENDDO
+         ENDIF
+      ENDDO
    ENDIF ! DYNAMIC_CASE_SCHEDULING
 
    CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
