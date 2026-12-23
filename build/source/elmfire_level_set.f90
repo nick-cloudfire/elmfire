@@ -1588,7 +1588,9 @@ DO
             rank_finished = 1
             DT = DT_METEOROLOGY
             STATS_FINAL_CONTAINMENT_FRAC(ICASE) = 1.0
-            SIMULATION_TSTOP_HOURS = (T - (IWX_BAND - 1) * DT_METEOROLOGY) / 3600.
+            ! Absolute simulation time, like every other early stop: the final dump label
+            ! (T_FINAL_DUMP) reads it as absolute, and a relative value put it before ignition.
+            SIMULATION_TSTOP_HOURS = T / 3600.
             STATS_SIMULATION_TSTOP_HOURS(ICASE) = SIMULATION_TSTOP_HOURS
          ENDIF
       ENDIF
