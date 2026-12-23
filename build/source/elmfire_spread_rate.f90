@@ -876,8 +876,8 @@ DO IX = IXTAGSTART, IXTAGSTOP
       CYCLE
    ENDIF
 
-   ! Interface Model
-   IF ((CRITICAL_HF_WUI .EQ. 2) .AND. &
+   ! Interface model (INTERFACE_MODEL_TYPE = 2: wildland-to-urban threshold)
+   IF ((INTERFACE_MODEL_TYPE .EQ. 2) .AND. &
       (BURNING_NODES%IFBFM .NE. 91) .AND. &
       (TARGET_R .LE. WTU_DIST_LIMIT).AND. &
       (FBFM%I2(IX,IY,1) .EQ. 91)) THEN

@@ -120,7 +120,7 @@ LOGICAL :: DUMP_TOTAL_DFC_RECEIVED, DUMP_TOTAL_RAD_RECEIVED, DUMP_FUEL_CONSUMPTI
 LOGICAL :: DUMP_EMBER_FLUX_TRANSIENT, DUMP_EMBER_IGNITION
 #endif
 !************************************************  &SIMULATOR ************************************************ 
-INTEGER :: BANDTHICKNESS, BLDG_SPREAD_MODEL_TYPE, BLDG_FUEL_MODEL_CONSTANT, CRITICAL_HF_WUI, WX_BANDS_KEPT_IN_MEM
+INTEGER :: BANDTHICKNESS, BLDG_SPREAD_MODEL_TYPE, BLDG_FUEL_MODEL_CONSTANT, WX_BANDS_KEPT_IN_MEM
 ! CASE_SCHEDULING: 'WINDOWED' (lockstep rounds, sliding weather window), 'DYNAMIC' (next case to whichever
 ! rank is free; needs all weather bands in memory), or 'AUTO' (DYNAMIC when possible). DYNAMIC_CASE_SCHEDULING
 ! is the resolved choice, set once in elmfire.f90 after the weather headers are known.
