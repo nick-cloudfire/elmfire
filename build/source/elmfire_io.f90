@@ -72,9 +72,6 @@ IF (N .GT. 1) THEN
       IF (I .GT. N - 1) I = 0
    ENDDO
 
-! CFFDRS reads M1, M10 and M100 from the same file. Give all three to one rank, or several
-! ranks convert that file at once and can read each other's partly written copy.
-   IF (SURFACE_MODEL_CFFDRS) PARALLEL_IO_RANK(6:7) = PARALLEL_IO_RANK(5)
 
 ! 8: ERC
    IF (USE_ERC) THEN
@@ -209,12 +206,91 @@ IF (N .GT. 1) THEN
       IF (I .GT. N - 1) I = 0
       PARALLEL_IO_RANK(43) = I
    ENDIF
+
+   CALL SHARE_IO_RANK_FOR_SAME_FILE
 ELSE
    PARALLEL_IO_RANK(:) = 0
 ENDIF
 
 ! *****************************************************************************
 END SUBROUTINE SETUP_PARALLEL_IO
+! *****************************************************************************
+
+! *****************************************************************************
+SUBROUTINE SHARE_IO_RANK_FOR_SAME_FILE
+! *****************************************************************************
+! Gives every input slot that names the same file the same I/O rank. The first read of a file converts
+! the GeoTIFF to BSQ (PREPARE_RASTER_HEADER). If two ranks do that at once, one can read the other's
+! partly written copy: the run then crashes, or silently loads a corrupt raster. Same-file inputs include
+! IGNITION_MASK_FILENAME = ADJ_FILENAME, and M10/M100 in CFFDRS runs, which are read from M1_FILENAME.
+! Files are matched by name only, because the BSQ copy goes to SCRATCH/<name>.bsq whatever the directory.
+! The tiled reader (READ_BSQ_RASTER_SLICE_EXISTING_TILED) does not convert, so it is unaffected.
+
+INTEGER, PARAMETER :: NSLOT = 43
+CHARACTER(400) :: NAME(NSLOT)
+INTEGER :: J, K
+
+NAME(:) = ' '
+
+! Weather (READ_WEATHER_SLICE)
+NAME(3) = WS_FILENAME
+NAME(4) = WD_FILENAME
+NAME(5) = M1_FILENAME
+IF (SURFACE_MODEL_CFFDRS) THEN
+   NAME(6) = M1_FILENAME
+   NAME(7) = M1_FILENAME
+ELSE
+   NAME(6) = M10_FILENAME
+   NAME(7) = M100_FILENAME
+ENDIF
+NAME(8)  = ERC_FILENAME
+NAME(9)  = MLH_FILENAME
+NAME(10) = MLW_FILENAME
+NAME(11) = FMC_FILENAME
+NAME(42) = BUI_FILENAME
+NAME(43) = GCF_FILENAME
+
+! Fuel, topography and other static inputs (READ_FUEL_TOPOGRAPHY). In landscape mode slots 13-20 read
+! bands of the landscape file, which rank 0 has already converted, so they can stay spread out.
+NAME(12) = IGNITION_MASK_FILENAME
+IF (.NOT. USE_LANDSCAPE_FILE) THEN
+   NAME(13) = ASP_FILENAME
+   NAME(14) = CBH_FILENAME
+   NAME(15) = CBD_FILENAME
+   NAME(16) = CC_FILENAME
+   NAME(17) = CH_FILENAME
+   NAME(18) = DEM_FILENAME
+   NAME(19) = FBFM_FILENAME
+   NAME(20) = SLP_FILENAME
+ENDIF
+NAME(21) = ADJ_FILENAME
+NAME(22) = PHI_FILENAME
+NAME(23) = POPULATION_DENSITY_FILENAME
+NAME(24) = REAL_ESTATE_VALUE_FILENAME
+NAME(25) = LAND_VALUE_FILENAME
+NAME(26) = PCL_FILENAME
+NAME(27) = SDI_FILENAME
+NAME(28) = BLDG_AREA_FILENAME
+NAME(29) = BLDG_SEPARATION_DIST_FILENAME
+NAME(30) = BLDG_NONBURNABLE_FRAC_FILENAME
+NAME(31) = BLDG_FOOTPRINT_FRAC_FILENAME
+NAME(32) = BLDG_FUEL_MODEL_FILENAME
+NAME(33) = PYROMES_FILENAME
+NAME(41) = BARRIER_FILENAME
+
+DO J = 2, NSLOT
+   IF (PARALLEL_IO_RANK(J) .LT. 0 .OR. LEN_TRIM(NAME(J)) .EQ. 0 .OR. TRIM(NAME(J)) .EQ. 'null') CYCLE
+   DO K = 1, J - 1
+      IF (PARALLEL_IO_RANK(K) .LT. 0) CYCLE
+      IF (TRIM(NAME(K)) .EQ. TRIM(NAME(J))) THEN
+         PARALLEL_IO_RANK(J) = PARALLEL_IO_RANK(K)
+         EXIT
+      ENDIF
+   ENDDO
+ENDDO
+
+! *****************************************************************************
+END SUBROUTINE SHARE_IO_RANK_FOR_SAME_FILE
 ! *****************************************************************************
 
 ! *****************************************************************************
