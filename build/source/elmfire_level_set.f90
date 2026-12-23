@@ -47,7 +47,7 @@ REAL :: SURFACE_ACCELERATION_FACTOR, F_METEOROLOGY, R0, TAU, ACRES, ACRES_SDI, E
 
 REAL(8) :: TOTALENERGY, T, T_LAST_EXTENDED_ATTACK, T_LAST_INTERPOLATE_M1, T_LAST_INTERPOLATE_M10, T_LAST_INTERPOLATE_M100, &
         T_LAST_INTERPOLATE_MLH, T_LAST_INTERPOLATE_MLW, T_LAST_INTERPOLATE_FMC, T_LAST_INTERPOLATE_WIND, &
-        T_LAST_WIND_FLUCTUATIONS, T_EMISSION_START, T_EMISSION_END
+        T_LAST_WIND_FLUCTUATIONS, T_EMISSION_START, T_EMISSION_END, T_FINAL_DUMP
 INTEGER :: LAST_BUI_BAND, CURRENT_BUI_BAND, LAST_GCF_BAND, CURRENT_GCF_BAND
 
 REAL, SAVE :: ACRES_PER_PIXEL, RCELLSIZE, HALFRCELLSIZE, TSTOP
@@ -57,13 +57,14 @@ REAL, POINTER, DIMENSION(:,:), SAVE :: M1_LO, M1_HI, M10_LO, M10_HI, M100_LO, M1
 REAL, POINTER, DIMENSION(:,:), SAVE :: BUI_LO, GCF_LO
 REAL, POINTER, SAVE, DIMENSION(:,:,:) :: A_TIMES_BURNED
 
-LOGICAL :: IA_HAS_OCCURRED, LOPEN, GO, CALL_SPOTTING, JUST_INTERPOLATED, DUMP_SMOKE_OUTPUTS, RUN, &
+LOGICAL :: IA_HAS_OCCURRED, LOPEN, NEWLY_BURNED, GO, CALL_SPOTTING, JUST_INTERPOLATED, DUMP_SMOKE_OUTPUTS, RUN, &
             INITIATED, START_CALCS, IS_FINAL_DUMP, HAS_PENDING_SPOTTING_SOURCE
 LOGICAL, SAVE :: FIRSTCALL
 LOGICAL, DIMENSION(1:100) :: ALREADY_IGNITED
 
-real, allocatable, dimension(:,:) :: phi_previous
-LOGICAL :: PHI_PREVIOUS_SYNCED, PHI_CHANGED
+REAL, ALLOCATABLE, DIMENSION(:,:) :: phi_previous   ! PHIP snapshot taken at T_PHI_SNAPSHOT (stall check)
+REAL(8) :: T_PHI_SNAPSHOT                            ! simulated time of the snapshot; < 0 = not yet taken this case
+REAL(8), PARAMETER :: STALL_CHECK_WINDOW = 21600.0D0 ! s; a case stalls only if PHI is unchanged over this much simulated time
 
 CHARACTER(4) :: FOUR_IWX_BAND, FOUR_IRANK_WORLD
 CHARACTER(256) :: LOG_MSG
@@ -72,7 +73,7 @@ CHARACTER(16) :: TIMESTAMP
 CHARACTER(400) :: FN
 
 ! parameters for checking if all simulations are finished
-integer :: rank_finished , global_flag, local_complete, IT_COMPLETION
+INTEGER :: rank_finished , global_flag, local_complete, IT_COMPLETION
 
 TYPE(NODE), POINTER :: C => NULL(), DUMMY_NODE => NULL(), L_WUI_P => NULL()
 
@@ -101,6 +102,10 @@ if (IS_VIRTUAL_RUN) then
    rank_finished = 1
 endif
 
+! WINDOWED scheduling: all ranks (re)load the shared weather window together at the start of every case.
+! DYNAMIC scheduling: the full weather record was loaded once at startup and ranks run independently, so
+! no collective calls are made here.
+IF (.NOT. DYNAMIC_CASE_SCHEDULING) THEN
 CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
 if (FEEDBACK_LEVEL .ge. 3) then
    WRITE(LOG_MSG,'(A,I0,A,I0,A,I0,A)') '[',ICASE,'] INITIATING WEATHER SLICE FROM [',BAND_L,', ',BAND_H,']'
@@ -112,6 +117,7 @@ if (FEEDBACK_LEVEL .ge. 3) then
    WRITE(*,'(A)') TRIM(LOG_MSG)
 endif
 CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
+ENDIF
 
 !MAIN DO LOOP, CONCURRENT FOR ALL THREADS
 
@@ -128,23 +134,26 @@ endif
 
 if (.not. allocated(phi_previous)) allocate(phi_previous(ANALYSIS_NCOLS, ANALYSIS_NROWS))
 phi_previous(:,:) = 2
-PHI_PREVIOUS_SYNCED = .FALSE.
+T_PHI_SNAPSHOT = -1.0D0
 
 DO
    ! if (ICASE .ge. 9945) then
    !    WRITE(LOG_MSG,'(A,I0,A,F12.1)') '[',ICASE,'] IN LEVEL SET LOOP, T IS ',T
    !    WRITE(*,'(A)') TRIM(LOG_MSG)
    ! endif
-   DAY_OF_SIM = ceiling(((12 + mod(HOUR_OF_YEAR, 24) + IWX_BAND + floor(T/3600) - 1)/24.0))
+   DAY_OF_SIM = ceiling(((12 + mod(HOUR_OF_YEAR, 24) + IWX_BAND + floor((T- (IWX_BAND - 1) * DT_METEOROLOGY)/3600) - 1)/24.0)) ! Corrected for the wx band offset
    ! Every rank visits exactly one rendezvous per resident window. A completed
    ! rank waits here immediately, then participates in subsequent windows while
    ! peers still need them. rank_finished alone is insufficient: output and node
    ! cleanup must finish (START_CALCS=false) before advertising completion.
    local_complete = 0
    IF (rank_finished == 1 .AND. .NOT. START_CALCS) local_complete = 1
-   ! At an exact boundary the high interpolation band belongs to the next
-   ! window. Load it before interpolation, rather than clamping to old data.
-   IF (local_complete == 1 .OR. (T >= BAND_H * DT_METEOROLOGY .AND. BAND_H < WS%NBANDS)) THEN
+   ! Band b is valid at T = (b-1)*DT_METEOROLOGY, so this window can only
+   ! interpolate up to BAND_H's valid time. From then on BAND_H+1 is needed:
+   ! load the next window before interpolating.
+   ! DYNAMIC scheduling skips this: all weather is in memory and ranks run independently.
+   IF (.NOT. DYNAMIC_CASE_SCHEDULING .AND. &
+       (local_complete == 1 .OR. (T >= (BAND_H - 1) * DT_METEOROLOGY .AND. BAND_H < WS%NBANDS))) THEN
       IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT_COMPLETION)
       CALL MPI_ALLREDUCE(local_complete, global_flag, 1, MPI_INTEGER, MPI_MIN, MPI_COMM_WORLD, IERR)
       IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(82, IT_COMPLETION, IT2)
@@ -152,18 +161,18 @@ DO
 
       ! An unfinished peer has reached this window's end. All ranks load the
       ! same next bounds; no rank may return independently or skip this call.
-      if (FEEDBACK_LEVEL .ge. 3) then
+      IF (FEEDBACK_LEVEL .GE. 3) THEN
          WRITE(LOG_MSG,'(A,I0,A,I0,A,I0,A)') '[',ICASE,'] UPDATING WEATHER SLICE FROM [',BAND_L,', ',BAND_H,']'
          WRITE(*,'(A)') TRIM(LOG_MSG)
-      endif
+      ENDIF
       CALL MPI_BARRIER(MPI_COMM_WORLD, IERR)
       BAND_L = BAND_H 
       BAND_H = min(WS%NBANDS, BAND_H - 1 + WX_BANDS_KEPT_IN_MEM)
       CALL UPDATE_WEATHER_SLICE(BAND_L, BAND_H)
-      if (FEEDBACK_LEVEL .ge. 3) then
+      IF (FEEDBACK_LEVEL .ge. 3) THEN
          WRITE(LOG_MSG,'(A,I0,A,I0,A,I0,A)') '[',ICASE,'] UPDATED WEATHER SLICE TO [',BAND_L,', ',BAND_H,']'
          WRITE(*,'(A)') TRIM(LOG_MSG)
-      endif
+      ENDIF
       IF (local_complete == 1) CYCLE
    ENDIF
    ! if (ICASE .ge. 9945) then
@@ -271,12 +280,15 @@ DO
             ALLOCATE(EMBER_TOA(1:NX,1:NY)); EMBER_TOA(:,:) = -1.
          ENDIF
 
+         BINARY_OUTPUTS_SIZE = NX*NY
+         IF (DUMP_BINARY_OUTPUTS .OR. CALCULATE_TIMES_BURNED) THEN
+            ! Rank 0 already has some of these when CALCULATE_TIMES_BURNED is on
+            IF (.NOT. ASSOCIATED(BINARY_OUTPUTS_IX)) ALLOCATE(BINARY_OUTPUTS_IX(1:BINARY_OUTPUTS_SIZE))
+            IF (.NOT. ASSOCIATED(BINARY_OUTPUTS_IY)) ALLOCATE(BINARY_OUTPUTS_IY(1:BINARY_OUTPUTS_SIZE))
+            IF (.NOT. ASSOCIATED(BINARY_OUTPUTS_FLAME_LENGTH)) ALLOCATE(BINARY_OUTPUTS_FLAME_LENGTH(1:BINARY_OUTPUTS_SIZE))
+         ENDIF
          IF (DUMP_BINARY_OUTPUTS) THEN
-            BINARY_OUTPUTS_SIZE = NX*NY
-            ALLOCATE(BINARY_OUTPUTS_IX           (1:BINARY_OUTPUTS_SIZE) )
-            ALLOCATE(BINARY_OUTPUTS_IY           (1:BINARY_OUTPUTS_SIZE) )
             ALLOCATE(BINARY_OUTPUTS_TOA          (1:BINARY_OUTPUTS_SIZE) )
-            ALLOCATE(BINARY_OUTPUTS_FLAME_LENGTH (1:BINARY_OUTPUTS_SIZE) )
             ALLOCATE(BINARY_OUTPUTS_VELOCITY_FPM (1:BINARY_OUTPUTS_SIZE) )
             ALLOCATE(BINARY_OUTPUTS_CROWN_FIRE   (1:BINARY_OUTPUTS_SIZE) )
          ENDIF
@@ -431,6 +443,14 @@ DO
       ACRES                       = 0.
       ACRES_SDI                   = 0.
 
+      ! Reset the whole grid. The end-of-case cleanup only clears cells that were tagged, and
+      ! embers landing along the domain edge ignite cells that are never tagged.
+      PHIP           (:,:) = 1.0
+      TIME_OF_ARRIVAL(:,:) = -1.0
+      SURFACE_FIRE   (:,:) = 0
+      TAGGED         (:,:) = .FALSE.
+      EVERTAGGED     (:,:) = .FALSE.
+
       LIST_TAGGED                 = NEW_DLL(); LIST_TAGGED%NUM_NODES=0
       LIST_SUPPRESSION_BLOCK      = NEW_DLL(); LIST_SUPPRESSION_BLOCK%NUM_NODES=0
       LIST_BURNED                 = NEW_DLL(); LIST_BURNED%NUM_NODES=0
@@ -438,6 +458,7 @@ DO
       LIST_WUI_BURNING            = NEW_DLL(); LIST_WUI_BURNING%NUM_NODES=0
       LIST_EMBER_DEPOSITED        = NEW_DLL(); LIST_EMBER_DEPOSITED%NUM_NODES=0 ! linked list for ember deposited cells
       NUM_EVERTAGGED              = 0
+      NUM_BINARY_OUTPUTS          = 0
 
       ! Reset for each iteration (caused a bug when running with MPI)
       IF (ALLOCATED(EMBER_TOA)) EMBER_TOA(:,:) = -1.
@@ -680,6 +701,7 @@ DO
          C => LIST_BURNED%HEAD
          DO I = 1, LIST_BURNED%NUM_NODES
             C%BURNED = .TRUE.
+            CALL SAVE_BURNED_CELL(C, T)
             C => C%NEXT
          ENDDO
 
@@ -866,10 +888,12 @@ DO
          ! IF (ITIMESTEP .EQ. 1) CALL TAG_BAND(NX,NY,IX_IGN,IY_IGN,T)
          IF (ITIMESTEP .EQ. 1) THEN
             TIME_OF_ARRIVAL(IX_IGN,IY_IGN) = T
+            NEWLY_BURNED = SURFACE_FIRE(IX_IGN,IY_IGN) .EQ. 0
             SURFACE_FIRE(IX_IGN,IY_IGN) = 1
 
             CALL TAG_BAND(NX,NY,IX_IGN,IY_IGN,T)
             CALL APPEND(LIST_BURNED,IX_IGN,IY_IGN,T)
+            IF (NEWLY_BURNED) CALL SAVE_BURNED_CELL(LIST_BURNED%TAIL, T)
 #ifdef _WUI
             IF (USE_BLDG_SPREAD_MODEL .AND. BLDG_SPREAD_MODEL_TYPE .EQ. 2) THEN
                ! Tag WUI cells
@@ -893,10 +917,12 @@ DO
                IY_IGN = IROW_FROM_Y(Y_IGN(I),ANALYSIS_YLLCORNER,ANALYSIS_CELLSIZE)
                PHIP    (IX_IGN,IY_IGN) = -1.0
                TIME_OF_ARRIVAL(IX_IGN,IY_IGN) = T
+               NEWLY_BURNED = SURFACE_FIRE(IX_IGN,IY_IGN) .EQ. 0
                SURFACE_FIRE(IX_IGN,IY_IGN) = 1
 
                CALL TAG_BAND(NX,NY,IX_IGN,IY_IGN,T)
                CALL APPEND(LIST_BURNED,IX_IGN,IY_IGN,T)
+               IF (NEWLY_BURNED) CALL SAVE_BURNED_CELL(LIST_BURNED%TAIL, T)
 
                IF (USE_BLDG_SPREAD_MODEL .AND. BLDG_SPREAD_MODEL_TYPE .EQ. 2) THEN
                   ! Tag WUI cells
@@ -910,7 +936,9 @@ DO
 
       ! Determine where we are in the wind and weather arrays::
       IF (ITIMESTEP .EQ. 1 .OR. NUM_METEOROLOGY_TIMES .GT. 1) THEN
-         ITLO_METEOROLOGY = MAX(FLOOR(T / DT_METEOROLOGY) - BAND_L + 1,1)
+         ! Band b is valid at T = (b-1)*DT_METEOROLOGY, so the band at or before T is
+         ! 1 + FLOOR(T/DT_METEOROLOGY). Subtract BAND_L - 1 to get its index in the window.
+         ITLO_METEOROLOGY = MAX(1 + FLOOR(T / DT_METEOROLOGY) - BAND_L + 1,1)
          ! These are local array indices, including a partial final window.
          ITLO_METEOROLOGY = MIN(ITLO_METEOROLOGY, BAND_H - BAND_L + 1)
          ITHI_METEOROLOGY = MIN(ITLO_METEOROLOGY + 1, BAND_H - BAND_L + 1)
@@ -1340,14 +1368,7 @@ DO
             ENDIF
 #endif
 
-            IF (DUMP_BINARY_OUTPUTS) THEN
-               BINARY_OUTPUTS_IX           (LIST_BURNED%NUM_NODES) = INT(IX, KIND=KIND(BINARY_OUTPUTS_IX(1)))
-               BINARY_OUTPUTS_IY           (LIST_BURNED%NUM_NODES) = INT(IY, KIND=KIND(BINARY_OUTPUTS_IX(1)))
-               BINARY_OUTPUTS_TOA          (LIST_BURNED%NUM_NODES) = T
-               BINARY_OUTPUTS_FLAME_LENGTH (LIST_BURNED%NUM_NODES) = C%FLAME_LENGTH
-               BINARY_OUTPUTS_VELOCITY_FPM (LIST_BURNED%NUM_NODES) = C%VELOCITY
-               BINARY_OUTPUTS_CROWN_FIRE   (LIST_BURNED%NUM_NODES) = C%CROWN_FIRE
-            ENDIF
+            CALL SAVE_BURNED_CELL(C, T)
 
             IF (USE_BARRIERS) THEN
                IF (CHECK_BARRIER_BREACH(C)) THEN
@@ -1934,22 +1955,34 @@ DO
       ! Copy PHIP into phi_previous, noting whether any cell changed by 0.001 or more this step
       CALL UPDATE_PHI_PREVIOUS
 
-      ! check if propagation has stalled for an early exit (only after one weather interval of
-      ! simulated time, since early small-DT steps change PHI by less than the threshold)
-      if ( T - (SIMULATION_TSTART + (IWX_BAND - 1) * DT_METEOROLOGY) .GT. DT_METEOROLOGY .AND. &
-           ALL(ALREADY_IGNITED(1:MIN(NUM_IGNITIONS,100))) .AND. &
-           ( (.NOT. ENABLE_SPOTTING) .OR. USE_SUPERSEDED_SPOTTING .OR. &
-             (TRIM(ACCUMULATION_MODEL) .EQ. 'EULERIAN'   .AND. LIST_EMBER_TRACKER%NUM_NODES .LT. 1) .OR. &
-             (TRIM(ACCUMULATION_MODEL) .EQ. 'LAGRANGIAN' .AND. NUM_TRACKED_EMBERS .LT. 1) ) ) then
-         if (.NOT. PHI_CHANGED) then
-            WRITE(LOG_MSG,'(A,I0,A,F10.1,A,F10.1)') '[',ICASE,'] STOPPING: FIRE FRONT PROPAGATION STALLED'
-            WRITE(*,'(A)') TRIM(LOG_MSG)
-            SIMULATION_TSTOP_HOURS = T / 3600.
-            STATS_SIMULATION_TSTOP_HOURS(ICASE) = SIMULATION_TSTOP_HOURS
-            rank_finished = 1
-            DT = DT_METEOROLOGY
-         endif
-      endif
+      ! Stall check for an early exit. Previously PHI was compared with the previous timestep (DT <= 15 s), which
+      ! stopped fires that were slow but still spreading (anything under ~0.5-1 ft/min). Now a snapshot of PHI is
+      ! taken once all ignitions have occurred, and the case stops only if PHI has changed by less than 0.001
+      ! everywhere over at least STALL_CHECK_WINDOW (6 h) of simulated time, with no embers in flight. If the
+      ! window ends while embers are in flight, the comparison waits until they have landed. After each
+      ! comparison that finds growth, the snapshot is retaken (non-overlapping windows), so a fire that has
+      ! truly stopped is ended 6-12 h after it stops.
+      IF (ALL(ALREADY_IGNITED(1:MIN(NUM_IGNITIONS,100)))) THEN
+         IF (T_PHI_SNAPSHOT .LT. 0.0D0) THEN
+            phi_previous = PHIP
+            T_PHI_SNAPSHOT = T
+         ELSE IF (T - T_PHI_SNAPSHOT .GE. STALL_CHECK_WINDOW .AND. &
+                  ( (.NOT. ENABLE_SPOTTING) .OR. USE_SUPERSEDED_SPOTTING .OR. &
+                    (TRIM(ACCUMULATION_MODEL) .EQ. 'EULERIAN'   .AND. LIST_EMBER_TRACKER%NUM_NODES .LT. 1) .OR. &
+                    (TRIM(ACCUMULATION_MODEL) .EQ. 'LAGRANGIAN' .AND. NUM_TRACKED_EMBERS .LT. 1) ) ) THEN
+            IF (ALL(ABS(PHIP - phi_previous) .LT. 0.001)) THEN
+               WRITE(LOG_MSG,'(A,I0,A,F0.1,A)') '[',ICASE,'] STOPPING: FIRE FRONT PROPAGATION STALLED (no PHI change over ', &
+                  REAL(T - T_PHI_SNAPSHOT) / 3600., ' h)'
+               WRITE(*,'(A)') TRIM(LOG_MSG)
+               SIMULATION_TSTOP_HOURS = T / 3600.
+               STATS_SIMULATION_TSTOP_HOURS(ICASE) = SIMULATION_TSTOP_HOURS
+               rank_finished = 1
+               DT = DT_METEOROLOGY
+            ENDIF
+            phi_previous = PHIP
+            T_PHI_SNAPSHOT = T
+         ENDIF
+      ENDIF
 
       IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(54, IT1, IT2)
 
@@ -1986,6 +2019,11 @@ DO
 
    T = T + DT
 
+   ! DYNAMIC scheduling: a case that stopped early (max runtime, stall, nonburnable ignition, ...) skips the idle
+   ! hourly steps WINDOWED mode spends waiting for other ranks, and goes straight to its end-of-case outputs.
+   ! (Idle steps do no work while rank_finished = 1, so this changes timing only, not results.)
+   IF (DYNAMIC_CASE_SCHEDULING .AND. rank_finished .EQ. 1 .AND. START_CALCS .AND. T .LT. TSTOP) T = TSTOP
+
    IF ((T .ge. TSTOP .OR. T >= totalDuration) .and. START_CALCS) THEN ! END SIM
       if (FEEDBACK_LEVEL .ge. 3) then
          WRITE(LOG_MSG,'(A,I0,A,F12.1)') '[',ICASE,'] LEVEL SET CASE OUTPUT STARTED AT T ',T
@@ -1995,7 +2033,11 @@ DO
 
       NTIMESTEPS = ITIMESTEP
       IDUMP_OUTPUT = IDUMP_OUTPUT + 1
-      CALL MAIN_DUMP_ROUTINE(.TRUE., IDUMP_OUTPUT, ICASE, T, ACRES)
+      ! Label the final dump with the time the case actually stopped (max runtime, stall, etc.).
+      ! After an early stop the loop keeps advancing T to TSTOP or beyond, so T alone is misleading.
+      T_FINAL_DUMP = T
+      IF (SIMULATION_TSTOP_HOURS .GT. 0.) T_FINAL_DUMP = MIN(T, 3600.0D0 * REAL(SIMULATION_TSTOP_HOURS, 8))
+      CALL MAIN_DUMP_ROUTINE(.TRUE., IDUMP_OUTPUT, ICASE, T_FINAL_DUMP, ACRES)
 
       IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(55, IT1, IT2)
 
@@ -2126,15 +2168,15 @@ DO
             LU=LUOUTPUT + IRANK_WORLD
             FN = TRIM(OUTPUTS_DIRECTORY) // 'toa_' // FOUR_IWX_BAND // '_' // SEVEN_ICASE // '.bin'
             OPEN(LU, FILE=TRIM(FN), FORM='UNFORMATTED', ACCESS='SEQUENTIAL', STATUS='REPLACE') 
-            WRITE(LU) LIST_BURNED%NUM_NODES
-            WRITE(LU) (BINARY_OUTPUTS_IX(I), I=1, LIST_BURNED%NUM_NODES)
-            WRITE(LU) (BINARY_OUTPUTS_IY(I), I=1, LIST_BURNED%NUM_NODES)
+            WRITE(LU) NUM_BINARY_OUTPUTS
+            WRITE(LU) (BINARY_OUTPUTS_IX(I), I=1, NUM_BINARY_OUTPUTS)
+            WRITE(LU) (BINARY_OUTPUTS_IY(I), I=1, NUM_BINARY_OUTPUTS)
 
             IF (FULL_BINARY_OUTPUTS) THEN
-               WRITE(LU) (BINARY_OUTPUTS_TOA          (I), I=1, LIST_BURNED%NUM_NODES)
-               WRITE(LU) (BINARY_OUTPUTS_FLAME_LENGTH (I), I=1, LIST_BURNED%NUM_NODES)
-               WRITE(LU) (BINARY_OUTPUTS_VELOCITY_FPM (I), I=1, LIST_BURNED%NUM_NODES)
-               WRITE(LU) (BINARY_OUTPUTS_CROWN_FIRE   (I), I=1, LIST_BURNED%NUM_NODES)
+               WRITE(LU) (BINARY_OUTPUTS_TOA          (I), I=1, NUM_BINARY_OUTPUTS)
+               WRITE(LU) (BINARY_OUTPUTS_FLAME_LENGTH (I), I=1, NUM_BINARY_OUTPUTS)
+               WRITE(LU) (BINARY_OUTPUTS_VELOCITY_FPM (I), I=1, NUM_BINARY_OUTPUTS)
+               WRITE(LU) (BINARY_OUTPUTS_CROWN_FIRE   (I), I=1, NUM_BINARY_OUTPUTS)
             ENDIF
             CLOSE(LU)
          ENDIF
@@ -2221,7 +2263,6 @@ DO
          LIST_TAGGED%NUM_NODES=0
       ENDIF
 
-      LIST_BURNED%NUM_NODES_PREVIOUS = LIST_BURNED%NUM_NODES
       IF (LIST_BURNED%NUM_NODES .GT.     0) THEN
          CALL TIDY(LIST_BURNED)
          LIST_BURNED%NUM_NODES=0
@@ -2272,6 +2313,10 @@ DO
 
       CALL SYSTEM_CLOCK(IT2)
       STATS_WALL_CLOCK_TIME(ICASE) = REAL(IT2 - IT1_LSP) / REAL(CLOCK_COUNT_RATE)
+
+      ! DYNAMIC scheduling: this case is done; return so the rank can take the next case immediately.
+      ! (WINDOWED mode keeps looping to stay in step with the other ranks' weather reloads.)
+      IF (DYNAMIC_CASE_SCHEDULING) EXIT
    ENDIF
    ! if (ICASE .ge. 9945) then
    !    WRITE(LOG_MSG,'(A,I0,A,F12.1)') '[',ICASE,'] PASSED CASE END CHECK, T IS ',T
@@ -2961,7 +3006,15 @@ CONTAINS
       ! DPHIDY_LIMITED at node C using upwind-biased stencils chosen by the sign of
       ! UX/UY, then clamps them and guards against NaNs.
       TYPE(NODE), POINTER :: C
-      REAL :: DELTAUP, DELTALOC, PHIEAST=1.0, PHIWEST=1.0, PHINORTH=1.0, PHISOUTH=1.0
+      REAL :: DELTAUP, DELTALOC, PHIEAST, PHIWEST, PHINORTH, PHISOUTH
+
+      ! Reset on every call. Initializing these in the declaration would give them SAVE, and a
+      ! cell with a flat gradient would then use values left over from another cell or fire.
+      ! With no gradient, the face value is the cell's own value.
+      PHIEAST  = PHI(C%IX,C%IY)
+      PHIWEST  = PHI(C%IX,C%IY)
+      PHINORTH = PHI(C%IX,C%IY)
+      PHISOUTH = PHI(C%IX,C%IY)
 
       ! Apply flux limiter
       IF (C%UX .GE. 0E0) THEN
@@ -3225,7 +3278,7 @@ DO
    IX = C%IX
    IY = C%IY
 
-   IF(USE_EMBER_CONSUMPTION) CALL EMBER_CONSUMPTION(IX, IY, T_ELMFIRE, DT_ELMFIRE)
+   IF(USE_EMBER_CONSUMPTION) CALL EMBER_CONSUMPTION(IX, IY, DT_ELMFIRE, F_METEOROLOGY, WS20_LO, WS20_HI)
 
    IF(PHIP(IX,IY) .GE. 0 .AND. SURFACE_FIRE(IX,IY) .LE. 0) THEN
       IF (trim(IGNITION_MODEL) .eq. 'SIMPLE' .or. trim(IGNITION_MODEL) .eq. 'PHYSICAL') THEN
@@ -3351,7 +3404,7 @@ IF (TRIM(IGNITION_MODEL) .NE. 'DIRECT') THEN
       IX = C%IX
       IY = C%IY
 
-      IF(USE_EMBER_CONSUMPTION) CALL EMBER_CONSUMPTION(IX, IY, T_ELMFIRE, DT_ELMFIRE)
+      IF(USE_EMBER_CONSUMPTION) CALL EMBER_CONSUMPTION(IX, IY, DT_ELMFIRE, F_METEOROLOGY, WS20_LO, WS20_HI)
 
       IF(PHIP(IX,IY) .GE. 0 .AND. SURFACE_FIRE(IX,IY) .LE. 0) THEN
          IF (trim(IGNITION_MODEL) .eq. 'SIMPLE' .or. trim(IGNITION_MODEL) .eq. 'PHYSICAL') THEN
@@ -3388,6 +3441,73 @@ CALL CLEAR_USED_EMBER(T_ELMFIRE)
 END SUBROUTINE LAGRANGIAN_SPOTTING_MAIN
 ! *****************************************************************************
 #endif
+
+! *****************************************************************************
+SUBROUTINE SAVE_BURNED_CELL(C, T)
+! *****************************************************************************
+! Adds a newly burned cell to the BINARY_OUTPUTS_* arrays, which feed the toa_*.bin files and the
+! times burned / flame length statistics. Call it once per burned cell.
+
+TYPE(NODE), INTENT(IN) :: C
+REAL(8), INTENT(IN) :: T
+
+IF (.NOT. (DUMP_BINARY_OUTPUTS .OR. CALCULATE_TIMES_BURNED)) RETURN
+
+NUM_BINARY_OUTPUTS = NUM_BINARY_OUTPUTS + 1
+BINARY_OUTPUTS_IX           (NUM_BINARY_OUTPUTS) = INT(C%IX, KIND=KIND(BINARY_OUTPUTS_IX(1)))
+BINARY_OUTPUTS_IY           (NUM_BINARY_OUTPUTS) = INT(C%IY, KIND=KIND(BINARY_OUTPUTS_IY(1)))
+BINARY_OUTPUTS_FLAME_LENGTH (NUM_BINARY_OUTPUTS) = C%FLAME_LENGTH
+
+IF (DUMP_BINARY_OUTPUTS) THEN
+   BINARY_OUTPUTS_TOA          (NUM_BINARY_OUTPUTS) = REAL(T)
+   BINARY_OUTPUTS_VELOCITY_FPM (NUM_BINARY_OUTPUTS) = C%VELOCITY
+   BINARY_OUTPUTS_CROWN_FIRE   (NUM_BINARY_OUTPUTS) = C%CROWN_FIRE
+ENDIF
+
+! *****************************************************************************
+END SUBROUTINE SAVE_BURNED_CELL
+! *****************************************************************************
+
+! *****************************************************************************
+SUBROUTINE RUN_CASE(ICASE, SEED_BASE, IT1)
+! *****************************************************************************
+! Runs one ensemble member end to end on this rank (CASE_SCHEDULING = 'DYNAMIC'). Mirrors the per-case
+! steps of the WINDOWED loop, minus its collective calls.
+
+INTEGER, INTENT(IN) :: ICASE, SEED_BASE
+INTEGER, INTENT(INOUT) :: IT1 ! caller's profiling clock
+INTEGER :: IT2, IWX_BAND, NTIMESTEPS
+
+IF (DUMP_TIMINGS) CALL SYSTEM_CLOCK(IT1)
+IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(12, IT1, IT2)
+
+IWX_BAND = STATS_IWX_BAND_START(ICASE)
+
+CALL SEED_FOR_CASE(ICASE, SEED_BASE)
+IF (NUM_MONTE_CARLO_VARIABLES .GT. 0 ) CALL RANDOM_NUMBER(COEFFS(:))
+IF (NUM_RASTERS_TO_PERTURB .GT. 0) CALL PERTURB_RASTERS(COEFFS(:))
+IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(14, IT1, IT2)
+
+IF (ENABLE_SPOTTING .AND. STOCHASTIC_SPOTTING) CALL SET_SPOTTING_PARAMETERS(COEFFS(:))
+IF (NUM_PARAMETERS_MISC .GT. 0) CALL SET_MISC_PARAMETERS(COEFFS(:))
+
+! Rank 0 only runs cases itself when NPROC == 1; record its coefficients directly (workers send them, tag 226)
+IF (IRANK_WORLD .EQ. 0 .AND. NUM_MONTE_CARLO_VARIABLES .GT. 0) COEFFS_UNSCALED_BY_CASE(ICASE,:) = COEFFS_UNSCALED(:)
+IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(15, IT1, IT2)
+
+CALL SYSTEM_CLOCK(IT1_LSP) ! Case run time is needed even when DUMP_TIMINGS is off
+CALL LEVEL_SET_PROPAGATION(IWX_BAND, ICASE, NTIMESTEPS, .FALSE.)
+
+WRITE(*,'(A,I0,A, I6, A, I7, A, F8.1, A)') '[',ICASE,"] Meteorology band ", IWX_BAND, ": Case # ", ICASE, &
+   " complete.  Fire area: ", STATS_SURFACE_FIRE_AREA(ICASE), " acres."
+IF (DUMP_TIMINGS) TIMINGS(IRANK_HOST+1,80) = TIMINGS(IRANK_HOST+1,80) + STATS_WALL_CLOCK_TIME(ICASE)
+
+! Workers send their results to rank 0; with NPROC == 1 there is nothing to send, so add them here
+IF (IRANK_WORLD .EQ. 0) CALL ACCUMULATE_CASE_RESULTS(ICASE, NUM_BINARY_OUTPUTS, INT(STATS_NEMBERS(ICASE)))
+
+! *****************************************************************************
+END SUBROUTINE RUN_CASE
+! *****************************************************************************
 
 ! *****************************************************************************
 END MODULE

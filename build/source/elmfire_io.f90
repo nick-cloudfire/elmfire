@@ -72,6 +72,10 @@ IF (N .GT. 1) THEN
       IF (I .GT. N - 1) I = 0
    ENDDO
 
+! CFFDRS reads M1, M10 and M100 from the same file. Give all three to one rank, or several
+! ranks convert that file at once and can read each other's partly written copy.
+   IF (SURFACE_MODEL_CFFDRS) PARALLEL_IO_RANK(6:7) = PARALLEL_IO_RANK(5)
+
 ! 8: ERC
    IF (USE_ERC) THEN
       I = I + 1
@@ -1316,6 +1320,33 @@ END SUBROUTINE WRITE_BIL_RASTER
 ! *****************************************************************************
 
 ! *****************************************************************************
+SUBROUTINE DUMP_HEADFIRE_RASTER(DOIT, RASTER, PREFIX, IBAND, ENS_TAG)
+! *****************************************************************************
+! Mode-2 helper: if DOIT, write RASTER to <PREFIX><band digits><ENS_TAG>, where
+! IBAND is the global weather band and ENS_TAG the ensemble-member tag (or blank).
+
+LOGICAL, INTENT(IN) :: DOIT
+TYPE(RASTER_TYPE), INTENT(INOUT) :: RASTER
+CHARACTER(*), INTENT(IN) :: PREFIX, ENS_TAG
+INTEGER, INTENT(IN) :: IBAND
+CHARACTER(4) :: BAND_DIGITS
+CHARACTER(400) :: FNL
+
+IF (.NOT. DOIT) RETURN
+
+IF (USE_FOUR_DIGITS_IN_IWX_BAND) THEN
+   WRITE(BAND_DIGITS,'(I4.4)') IBAND
+ELSE
+   WRITE(BAND_DIGITS,'(I3.3)') IBAND
+ENDIF
+FNL = TRIM(PREFIX) // TRIM(BAND_DIGITS) // TRIM(ENS_TAG)
+CALL WRITE_BIL_RASTER(RASTER, OUTPUTS_DIRECTORY, FNL, CONVERT_TO_GEOTIFF, .TRUE., IBAND)
+
+! *****************************************************************************
+END SUBROUTINE DUMP_HEADFIRE_RASTER
+! *****************************************************************************
+
+! *****************************************************************************
 !> Parse .xml metadata of INDIR/FN.bsq raster file, save as RASTER metadata. Can delete files after use.
 SUBROUTINE READ_BSQ_XML_HEADER(RASTER,INDIR,FN,DELETE_INTERMEDIATE_FILES)
 ! *****************************************************************************
@@ -1500,7 +1531,8 @@ USE IFPORT
 TYPE (RASTER_TYPE) :: RASTER
 CHARACTER(400), INTENT (IN) :: INDIR,FN
 LOGICAL, INTENT(IN) :: DELETE_INTERMEDIATE_FILES
-CHARACTER(400) :: FNHDR, FNBSQ, FNTIF, SHELLSTR
+CHARACTER(400) :: FNHDR, FNBSQ, FNTIF
+CHARACTER(:), ALLOCATABLE :: SHELLSTR
 
 ! Parsed ENVI HDR variables
 INTEGER :: SAMPLES, LINES, BANDS, DATA_TYPE, HEADER_OFFSET, BYTE_ORDER
@@ -1529,9 +1561,10 @@ ENDIF
 ! Convert to ENVI header BSQ format
 INQUIRE(FILE=FNHDR,EXIST=HDR_EXISTS)
 IF (.NOT. USE_EXISTING_BSQS .and. .not. HDR_EXISTS) THEN
-   SHELLSTR = TRIM(PATH_TO_GDAL) // 'gdal_translate -q -of ENVI -co "INTERLEAVE=BSQ" ' // TRIM(FNTIF) // " " // TRIM(FNBSQ)
+   SHELLSTR = '"' // TRIM(PATH_TO_GDAL) // 'gdal_translate" -q -of ENVI -co "INTERLEAVE=BSQ" "' // &
+              TRIM(FNTIF) // '" "' // TRIM(FNBSQ) // '"'
    IF (FEEDBACK_LEVEL .GE. 3) WRITE(*,100) TRIM(SHELLSTR)
-   CALL EXECUTE_COMMAND_LINE(TRIM(SHELLSTR))
+   CALL RUN_SHELL_COMMAND(SHELLSTR)
 ENDIF
 
 CALL PARSE_ENVI_HEADER(FNHDR, DESCRIPTION, SAMPLES, LINES, BANDS, HEADER_OFFSET, FILE_TYPE, DATA_TYPE, INTERLEAVE, BYTE_ORDER, BAND_NAMES, COORDINATE_SYSTEM, DATA_IGNORE_VALUE, DEFAULT_BANDS, PROJECTION_NAME, X_PIXEL_REFERENCE, Y_PIXEL_REFERENCE, EASTING, NORTHING, X_PIXEL_SIZE, Y_PIXEL_SIZE)

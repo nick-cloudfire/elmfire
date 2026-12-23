@@ -2382,4 +2382,181 @@ CALL DELETE_FILE(TMPFILE)
 CALL RESOLVE_ANALYSIS_SRS(SOURCE)
 END SUBROUTINE READ_GEOTIFF_META_GDALINFO
 
+! *****************************************************************************
+SUBROUTINE SEED_FOR_CASE(ICASE, SEED_BASE)
+! *****************************************************************************
+! Reseeds this rank's random number generator for case ICASE so that the case's Monte Carlo
+! coefficients and all stochastic draws during the case are a function of (SEED_BASE, ICASE) only.
+
+INTEGER, INTENT(IN) :: ICASE, SEED_BASE
+INTEGER :: NSEED, II
+INTEGER, ALLOCATABLE, DIMENSION(:) :: KCASE
+
+CALL RANDOM_SEED(SIZE=NSEED)
+ALLOCATE(KCASE(NSEED))
+DO II = 1, NSEED
+   KCASE(II) = INT(MOD(INT(SEED_BASE,8) + 7919_8*INT(ICASE,8) + INT(II,8), 2147483647_8))
+ENDDO
+CALL RANDOM_SEED(PUT=KCASE)
+DEALLOCATE(KCASE)
+
+! *****************************************************************************
+END SUBROUTINE SEED_FOR_CASE
+! *****************************************************************************
+
+! *****************************************************************************
+SUBROUTINE SEND_CASE_RESULTS(ICASE)
+! *****************************************************************************
+! Worker rank -> rank 0: announce a finished case (tag 210) and send its per-case results.
+! Matched by RECEIVE_CASE_RESULTS. Used by both CASE_SCHEDULING modes.
+
+INTEGER, INTENT(IN) :: ICASE
+INTEGER :: IERR, N
+
+CALL MPI_SEND(IRANK_WORLD, 1, MPI_INTEGER, 0, 210, MPI_COMM_WORLD, IERR) ! This tells IRANK_WORLD0 which rank just finished
+CALL MPI_SEND(ICASE, 1, MPI_INTEGER, 0, 211, MPI_COMM_WORLD, IERR)
+IF (NUM_MONTE_CARLO_VARIABLES .GT. 0) THEN
+   CALL MPI_SEND(COEFFS_UNSCALED(:), NUM_MONTE_CARLO_VARIABLES, MPI_REAL, 0, 226, MPI_COMM_WORLD, IERR)
+ENDIF
+
+IF (CALCULATE_TIMES_BURNED) THEN
+   N = NUM_BINARY_OUTPUTS
+   CALL MPI_SEND(N                     , 1, MPI_INTEGER, 0, 212, MPI_COMM_WORLD, IERR)
+   CALL MPI_SEND(BINARY_OUTPUTS_IX(1:N), N, MPI_SHORT  , 0, 213, MPI_COMM_WORLD, IERR)
+   CALL MPI_SEND(BINARY_OUTPUTS_IY(1:N), N, MPI_SHORT  , 0, 214, MPI_COMM_WORLD, IERR)
+   IF (CALCULATE_FLAME_LENGTH_STATS) CALL MPI_SEND(BINARY_OUTPUTS_FLAME_LENGTH(1:N), N, MPI_REAL  , 0, 215, MPI_COMM_WORLD, IERR)
+ENDIF
+
+IF (USE_EMBER_COUNT_BINS) THEN
+   N = INT(STATS_NEMBERS(ICASE))
+   CALL MPI_SEND(N                       , 1, MPI_INTEGER, 0, 222, MPI_COMM_WORLD, IERR)
+   CALL MPI_SEND(EMBER_OUTPUTS_IX   (1:N), N, MPI_SHORT  , 0, 223, MPI_COMM_WORLD, IERR)
+   CALL MPI_SEND(EMBER_OUTPUTS_IY   (1:N), N, MPI_SHORT  , 0, 224, MPI_COMM_WORLD, IERR)
+   CALL MPI_SEND(EMBER_OUTPUTS_COUNT(1:N), N, MPI_SHORT  , 0, 225, MPI_COMM_WORLD, IERR)
+ENDIF
+
+! *****************************************************************************
+END SUBROUTINE SEND_CASE_RESULTS
+! *****************************************************************************
+
+! *****************************************************************************
+SUBROUTINE RECEIVE_CASE_RESULTS(IRANK_FROM, IT1)
+! *****************************************************************************
+! Rank 0: after receiving tag 210 from IRANK_FROM, receive that case's results and add them to the
+! ensemble totals.
+! Matched by SEND_CASE_RESULTS. Used by both CASE_SCHEDULING modes.
+
+INTEGER, INTENT(IN) :: IRANK_FROM
+INTEGER, INTENT(INOUT) :: IT1 ! caller's profiling clock
+INTEGER :: ICASE_RECV, IT2, N_BURNED, N_EMBERS
+
+N_BURNED = 0
+N_EMBERS = 0
+
+CALL MPI_RECV(ICASE_RECV, 1, MPI_INTEGER, IRANK_FROM, 211, MPI_COMM_WORLD, ISTATUS)
+IF (NUM_MONTE_CARLO_VARIABLES .GT. 0) THEN
+   CALL MPI_RECV(COEFFS_UNSCALED, NUM_MONTE_CARLO_VARIABLES, MPI_REAL, IRANK_FROM, 226, MPI_COMM_WORLD, ISTATUS)
+   COEFFS_UNSCALED_BY_CASE(ICASE_RECV,:) = COEFFS_UNSCALED(:)
+ENDIF
+
+IF (CALCULATE_TIMES_BURNED) THEN
+   CALL MPI_RECV(N_BURNED                     , 1, MPI_INTEGER, IRANK_FROM, 212, MPI_COMM_WORLD, ISTATUS)
+   CALL MPI_RECV(BINARY_OUTPUTS_IX(1:N_BURNED), N_BURNED, MPI_SHORT  , IRANK_FROM, 213, MPI_COMM_WORLD, ISTATUS)
+   CALL MPI_RECV(BINARY_OUTPUTS_IY(1:N_BURNED), N_BURNED, MPI_SHORT  , IRANK_FROM, 214, MPI_COMM_WORLD, ISTATUS)
+
+   IF (CALCULATE_FLAME_LENGTH_STATS) CALL MPI_RECV(BINARY_OUTPUTS_FLAME_LENGTH(1:N_BURNED), N_BURNED, MPI_REAL  , IRANK_FROM, 215, MPI_COMM_WORLD, ISTATUS)
+ENDIF
+
+IF (USE_EMBER_COUNT_BINS) THEN
+   IF (ALLOCATED(EMBER_OUTPUTS_IX)) THEN
+      DEALLOCATE (EMBER_OUTPUTS_IX)
+      DEALLOCATE (EMBER_OUTPUTS_IY)
+      DEALLOCATE (EMBER_OUTPUTS_COUNT)
+   ENDIF
+
+   CALL MPI_RECV(N_EMBERS, 1, MPI_INTEGER, IRANK_FROM, 222, MPI_COMM_WORLD, ISTATUS)
+
+   ALLOCATE(EMBER_OUTPUTS_IX   (1:N_EMBERS))
+   ALLOCATE(EMBER_OUTPUTS_IY   (1:N_EMBERS))
+   ALLOCATE(EMBER_OUTPUTS_COUNT(1:N_EMBERS))
+
+   CALL MPI_RECV(EMBER_OUTPUTS_IX   (1:N_EMBERS), N_EMBERS, MPI_SHORT, IRANK_FROM, 223, MPI_COMM_WORLD, ISTATUS)
+   CALL MPI_RECV(EMBER_OUTPUTS_IY   (1:N_EMBERS), N_EMBERS, MPI_SHORT, IRANK_FROM, 224, MPI_COMM_WORLD, ISTATUS)
+   CALL MPI_RECV(EMBER_OUTPUTS_COUNT(1:N_EMBERS), N_EMBERS, MPI_SHORT, IRANK_FROM, 225, MPI_COMM_WORLD, ISTATUS)
+ENDIF
+
+CALL ACCUMULATE_CASE_RESULTS(ICASE_RECV, N_BURNED, N_EMBERS)
+
+IF (DUMP_TIMINGS) CALL ACCUMULATE_CPU_USAGE(18, IT1, IT2)
+
+! *****************************************************************************
+END SUBROUTINE RECEIVE_CASE_RESULTS
+! *****************************************************************************
+
+! *****************************************************************************
+SUBROUTINE ACCUMULATE_CASE_RESULTS(ICASE, N_BURNED, N_EMBERS)
+! *****************************************************************************
+! Rank 0: adds one finished case to the ensemble totals (times burned, flame length statistics, ember
+! count bins). Reads the case's N_BURNED burned cells from BINARY_OUTPUTS_* and its N_EMBERS entries
+! from EMBER_OUTPUTS_*. Called by RECEIVE_CASE_RESULTS for cases run on other ranks, and directly for
+! cases that rank 0 runs itself.
+
+INTEGER, INTENT(IN) :: ICASE, N_BURNED, N_EMBERS
+INTEGER :: I, IBAND, IBIN, IX, IY
+REAL :: FL
+
+IF (CALCULATE_TIMES_BURNED) THEN
+   IBAND = STATS_IWX_SERIAL_BAND(ICASE)
+
+   DO I = 1, N_BURNED
+      IX = BINARY_OUTPUTS_IX(I)
+      IY = BINARY_OUTPUTS_IY(I)
+      IF (IX .LT. 1 .OR. IX .GT. ANALYSIS_NCOLS) CYCLE
+      IF (IY .LT. 1 .OR. IY .GT. ANALYSIS_NROWS) CYCLE
+
+      TIMES_BURNED%R4(IX,IY,1) = TIMES_BURNED%R4(IX,IY,1) + 1.
+
+      IF (DUMP_HOURLY_RASTERS) THEN
+         IF (IBAND .GE. 1 .AND. IBAND .LE. NUM_STARTING_WX_BANDS) THEN
+            TIMES_BURNED_HOURLY%R4(IX,IY,IBAND) = TIMES_BURNED_HOURLY%R4(IX,IY,IBAND) + 1.
+         ENDIF
+      ENDIF
+
+      IF (CALCULATE_FLAME_LENGTH_STATS) THEN
+         FL = BINARY_OUTPUTS_FLAME_LENGTH(I)
+         FLAME_LENGTH_SUM%R4(IX,IY,1) = FLAME_LENGTH_SUM%R4(IX,IY,1) + FL
+         IF (FL .GT. FLAME_LENGTH_MAX%R4(IX,IY,1)) FLAME_LENGTH_MAX%R4(IX,IY,1) = FL
+
+         IF (USE_FLAME_LENGTH_BINS) THEN
+            DO IBIN = 1, NUM_FLAME_LENGTH_BINS
+               IF (FL .GE. FLAME_LENGTH_BIN_LO(IBIN) .AND. FL .LT. FLAME_LENGTH_BIN_HI(IBIN)) THEN
+                  FLAME_LENGTH_BIN_COUNT%I2(IX,IY,IBIN) = FLAME_LENGTH_BIN_COUNT%I2(IX,IY,IBIN) + 1
+               ENDIF
+            ENDDO
+         ENDIF
+      ENDIF
+   ENDDO
+ENDIF
+
+IF (USE_EMBER_COUNT_BINS) THEN
+   DO I = 1, N_EMBERS
+      IF (EMBER_OUTPUTS_COUNT(I) .LE. 0) CYCLE
+      IX = EMBER_OUTPUTS_IX(I)
+      IY = EMBER_OUTPUTS_IY(I)
+      IF (IX .LT. 1 .OR. IX .GT. ANALYSIS_NCOLS) CYCLE
+      IF (IY .LT. 1 .OR. IY .GT. ANALYSIS_NROWS) CYCLE
+      DO IBIN = 1, NUM_EMBER_COUNT_BINS
+         IF (EMBER_OUTPUTS_COUNT(I) .GT. EMBER_COUNT_BIN_LO(IBIN) .AND. EMBER_OUTPUTS_COUNT(I) .LE. EMBER_COUNT_BIN_HI(IBIN)) THEN
+            EMBER_BIN_COUNT%I2(IX,IY,IBIN) = EMBER_BIN_COUNT%I2(IX,IY,IBIN) + 1
+         ENDIF
+      ENDDO
+   ENDDO
+ENDIF
+
+! *****************************************************************************
+END SUBROUTINE ACCUMULATE_CASE_RESULTS
+! *****************************************************************************
+
+! *****************************************************************************
 END MODULE ELMFIRE_SUBS
+! *****************************************************************************
