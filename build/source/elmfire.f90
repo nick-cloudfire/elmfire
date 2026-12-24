@@ -658,8 +658,10 @@ IF (MODE .NE. 1) THEN
                ICOL             = ICOL_ANALYSIS_F2C(IX)
                IROW             = IROW_ANALYSIS_F2C(IY)
                C%M1             = MAX(M1%R4   (ICOL,IROW,IWX_BAND) + PERTURB_M1  , 0.01)
-               C%M10            = MAX(M10%R4  (ICOL,IROW,IWX_BAND) + PERTURB_M10 , 0.01)
-               C%M100           = MAX(M100%R4 (ICOL,IROW,IWX_BAND) + PERTURB_M100, 0.01)
+               IF (SURFACE_MODEL_ROTHERMEL) THEN
+                  C%M10         = MAX(M10%R4  (ICOL,IROW,IWX_BAND) + PERTURB_M10 , 0.01)
+                  C%M100        = MAX(M100%R4 (ICOL,IROW,IWX_BAND) + PERTURB_M100, 0.01)
+               ENDIF
                C%MLH            = MAX(MLH%R4  (ICOL,IROW,IWX_BAND) + PERTURB_MLH , 0.2)
                C%MLW            = MAX(MLW%R4  (ICOL,IROW,IWX_BAND) + PERTURB_MLW , 0.4)
                C%FMC            = MFOL%R4 (ICOL,IROW,IWX_BAND) + PERTURB_FMC
